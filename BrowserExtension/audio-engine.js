@@ -40,17 +40,18 @@ export class TabAudioEngine {
       })]);
       clearTimeout(timer);
       if (context.state !== 'running') throw new Error('Audio playback unavailable');
+      // The tab can disappear while resume() is pending. Keep failed starts
+      // out of the route table and let the catch block clean up exactly once.
+      if (!stream.getAudioTracks().some(track => track.readyState === 'live')) {
+        throw new Error('Capture ended before playback started');
+      }
       const route = { tabId, stream, context, source, gain, volume, muted: !!muted };
       this.routes.set(tabId, route);
       for (const track of stream.getTracks()) track.addEventListener('ended', () => {
-        if (this.routes.get(tabId) === route) void this.stop(tabId);
+        // Commands return the updated snapshot to the worker. Only unsolicited
+        // changes need a notification, otherwise every slider tick publishes twice.
+        if (this.routes.get(tabId) === route) void this.stop(tabId).then(routes => this.changed(routes));
       }, { once: true });
-      // A track may have ended while AudioContext.resume() was pending.
-      if (!stream.getAudioTracks().some(track => track.readyState === 'live')) {
-        await this.stop(tabId);
-        throw new Error('Capture ended before playback started');
-      }
-      this.changed(this.snapshot());
       return this.snapshot();
     } catch (error) {
       clearTimeout(timer);
@@ -70,7 +71,6 @@ export class TabAudioEngine {
     parameter.linearRampToValueAtTime(muted ? 0 : volume * volume, now + 0.01);
     route.volume = volume;
     route.muted = !!muted;
-    this.changed(this.snapshot());
     return this.snapshot();
   }
   async stop(tabId) {
@@ -81,7 +81,6 @@ export class TabAudioEngine {
     route.gain.disconnect();
     route.stream.getTracks().forEach(track => track.stop());
     await route.context.close().catch(() => {});
-    this.changed(this.snapshot());
     return this.snapshot();
   }
 }

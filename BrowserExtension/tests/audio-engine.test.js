@@ -91,3 +91,35 @@ test('a suspended playback context cannot leave captured audio silent indefinite
   assert.equal(value.contexts[0].state, 'closed');
   assert.deepEqual(value.engine.snapshot(), []);
 });
+
+test('only spontaneous track endings need to notify the worker', async () => {
+  const events = [];
+  const { engine, streams } = fixture({ changed: routes => events.push(routes) });
+  await engine.start(1, 'first');
+  engine.set(1, .5, true);
+  await engine.stop(1);
+  await engine.start(1, 'second');
+  streams[0].track.ended(); // A late event from the old route cannot stop its replacement.
+  assert.equal(engine.snapshot().length, 1);
+  assert.deepEqual(events, []);
+  streams[1].track.ended();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(events, [[]]);
+});
+
+test('a track ending during playback startup is cleaned up once and never published', async () => {
+  const events = [];
+  const value = fixture({ changed: routes => events.push(routes) });
+  let closes = 0;
+  value.engine.createContext = () => {
+    const context = value.createContext();
+    context.resume = async () => { context.state = 'running'; value.streams[0].track.readyState = 'ended'; };
+    context.close = async () => { closes++; };
+    return context;
+  };
+  await assert.rejects(value.engine.start(1, 'id'), /Capture ended/);
+  assert.equal(value.streams[0].track.stops, 1);
+  assert.equal(closes, 1);
+  assert.deepEqual(events, []);
+  assert.deepEqual(value.engine.snapshot(), []);
+});

@@ -152,7 +152,6 @@ function finishDrag() { state.gesture(false); }
 document.addEventListener('pointerup', finishDrag);
 document.addEventListener('pointercancel', finishDrag);
 window.addEventListener('blur', finishDrag);
-chrome.runtime.onMessage.addListener(message => { if (message?.target === 'popup') state.receive(message); });
 $('enable').addEventListener('click', async () => {
   focusStartedTab = true;
   $('enable').disabled = true;
@@ -165,10 +164,12 @@ try {
   [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   $('current-title').textContent = activeTab?.title || copy.tab;
   $('current-title').title = (activeTab?.title || copy.tab) + '\n' + isolate(domain(activeTab?.url));
-  render([]);
+  // Wait for the current tab before rendering broadcasts, and keep capture
+  // disabled until the worker confirms whether this tab is already controlled.
+  chrome.runtime.onMessage.addListener(message => { if (message?.target === 'popup') state.receive(message); });
   state.receive(await send('state'));
 } catch (error) {
-  showError(new Error(error.message + ' ' + copy.reopen));
-  $('enable-label').textContent ||= copy.unavailable;
+  if (state.latest.revision < 0) render([]);
+  showError(new Error((activeTab ? error.message : copy.errorConnection) + ' ' + copy.reopen));
   $('enable').disabled = true;
 }

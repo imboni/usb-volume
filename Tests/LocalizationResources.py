@@ -27,7 +27,10 @@ for language, catalog in catalogs.items():
         assert formats(value) == formats(key), (language, key, "format mismatch")
         assert value.count("\n") == key.count("\n"), (language, key, "newline mismatch")
 for path in (ROOT / "Sources").glob("*.[mh]"):
-    for value in re.findall(r'UVL\(@"((?:\\.|[^"\\])*)"\)', path.read_text()):
+    # The audio/keyboard controllers store localized errors by key, then
+    # resolve them at display time (including after a language change).
+    for value in re.findall(r'(?:UVL\(|Failure\(|(?:_lastError|issue|message) = )@"((?:\\.|[^"\\])*)"', path.read_text()):
         key = value.replace(r"\n", "\n").replace(r'\"', '"')
+        if not key: continue
         assert key in baseline, f"Untranslated key in {path.name}: {key}"
 print(f"Localization resources: {len(catalogs)} languages × {len(baseline)} keys, formats and coverage passed.")

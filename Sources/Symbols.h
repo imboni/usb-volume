@@ -31,11 +31,21 @@ static inline void UVDrawUSBNote(NSRect rect, NSColor *ink) {
     [NSGraphicsContext restoreGraphicsState];
 }
 
-static inline NSImage *UVStatusImage(BOOL muted) {
+static inline NSImage *UVMakeStatusImage(BOOL muted) {
     NSImage *image = [NSImage imageWithSize:NSMakeSize(18, 20) flipped:NO drawingHandler:^BOOL(NSRect bounds) {
         UVDrawUSBNote(bounds, [NSColor colorWithWhite:0 alpha:muted ? 0.45 : 1]);
         return YES;
     }];
     image.template = YES;
     return image;
+}
+
+static inline NSImage *UVStatusImage(BOOL muted) {
+    static NSImage *normal, *silent;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        normal = UVMakeStatusImage(NO);
+        silent = UVMakeStatusImage(YES);
+    });
+    return muted ? silent : normal;
 }

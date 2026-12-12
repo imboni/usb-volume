@@ -6,7 +6,8 @@ Small, focused improvements are welcome. For a larger change, open an issue desc
 
 | Path | Purpose |
 | --- | --- |
-| `Sources/main.m`, `SettingsController.m` | Native menu bar mixer and settings |
+| `Sources/main.m`, `Sources/SettingsController.m` | Native menu bar mixer and settings |
+| `Sources/MediaKeys.m`, `Sources/StatusServer.m` | Volume keys and read-only diagnostics |
 | `Sources/AudioController.m` | CoreAudio discovery, process taps, output routing |
 | `Sources/VolumeDSP.c` | Allocation-free gain, mute, ramping, and feedback |
 | `Resources/Localization/` | Native UI translations |
@@ -55,6 +56,8 @@ The native app, extension, and website support the same 14 languages. Keep keys 
 - Native: `Resources/Localization/<language>.json`
 - Extension: `BrowserExtension/_locales/<Chrome locale>/messages.json`
 - Website: `docs/locales/<language>.json`
+
+Keep `docs/index.html` in sync with `docs/locales/en.json`. The website uses the HTML as its built-in English copy so the guide and download links still work without JavaScript. `Tests/WebsiteUI.py` compares the visible text, image descriptions, and accessibility labels with each language file and checks that a failed language switch preserves the previous page.
 
 Use natural, concise labels. Verify long strings and Arabic RTL layouts in both appearances. App names and numeric sliders keep their appropriate direction. Translated UI should remain usable when an application name is long or an error wraps to several lines.
 

@@ -17,11 +17,16 @@ static NSMutableArray<NSString *> *events;
 @property(nonatomic) BOOL stopped;
 @property(nonatomic) BOOL healthy;
 @property(nonatomic) BOOL failActivation;
+@property(nonatomic) NSUInteger healthChecks;
 - (float)renderGain;
 - (float)renderFirstSample;
 @end
 @implementation UVFakeApplicationRoute
-- (BOOL)healthyAtRate:(double)rate { (void)rate; return self.healthy && !self.stopped; }
+- (BOOL)healthyAtRate:(double)rate {
+    (void)rate;
+    self.healthChecks++;
+    return self.healthy && !self.stopped;
+}
 - (BOOL)activateMuting:(NSError **)error {
     if (self.failActivation && error) *error = Failure(@"无法建立音频回放。", -52);
     return !self.failActivation;
@@ -50,6 +55,8 @@ static NSMutableArray<NSString *> *events;
 
 @interface UVApplicationTestAudio : UVAudioController
 @property(nonatomic) NSArray<NSDictionary *> *discovery;
+@property(nonatomic) NSArray<NSDictionary *> *deviceScan;
+@property(nonatomic) NSUInteger failedProbes;
 @property(nonatomic) NSMutableArray<UVFakeApplicationRoute *> *created;
 @property(nonatomic) NSArray<NSNumber *> *excluded;
 @property(nonatomic) BOOL failDiscovery;
@@ -62,6 +69,12 @@ static NSMutableArray<NSString *> *events;
 @implementation UVApplicationTestAudio
 - (NSUserDefaults *)applicationDefaults { return testDefaults; }
 - (NSTimeInterval)routingTime { return self.clock; }
+- (NSArray<NSDictionary *> *)discoverDevices { return self.deviceScan; }
+- (NSString *)healthIssue {
+    if (!self.failedProbes) return nil;
+    self.failedProbes--;
+    return @"音箱已断开。重新连接后，点击启用。";
+}
 - (NSArray<NSDictionary *> *)discoverApplications { return self.failDiscovery ? nil : self.discovery ?: @[]; }
 - (UVApplicationRoute *)prepareApplicationRoute:(NSArray<NSNumber *> *)processes error:(NSError **)error {
     [events addObject:@"prepare"];
@@ -108,6 +121,16 @@ static void Close(float actual, float expected) { assert(fabsf(actual - expected
 
 int main(void) {
     @autoreleasepool {
+        // Truncated or inconsistent HAL buffers must not be read as proof
+        // that a device lacks inputs.
+        AudioBufferList layout = {1, {{2, 0, NULL}}};
+        assert(ChannelCount(&layout, sizeof(layout)) == 2);
+        assert(ChannelCount(&layout, 0) == UINT32_MAX);
+        assert(ChannelCount(&layout, sizeof(layout) - 1) == UINT32_MAX);
+        layout.mNumberBuffers = 2;
+        assert(ChannelCount(&layout, sizeof(layout)) == UINT32_MAX);
+        layout.mNumberBuffers = 0;
+        assert(ChannelCount(&layout, sizeof(UInt32)) == 0);
         // An embedded browser helper resolves to the parent app, while a
         // shared system service with no .app path does not get guessed as Safari.
         NSURL *directory = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString]];
@@ -125,6 +148,27 @@ int main(void) {
         testDefaults = [UVMemoryDefaults new]; testDefaults.values = [NSMutableDictionary dictionary];
         events = [NSMutableArray array];
         UVApplicationTestAudio *audio = Audio();
+        // Failed scans must not tear down live audio or substitute stale
+        // devices for a confirmed disconnect or a new activation.
+        NSArray *speakers = @[@{@"uid":@"test-speaker", @"id":@10}];
+        audio.deviceScan = speakers;
+        assert([audio.devices isEqual:speakers]);
+        audio.deviceScan = nil;
+        assert([audio.devices isEqual:speakers]);
+        audio.deviceScan = @[];
+        assert(audio.devices.count == 0);
+        audio.deviceScan = speakers;
+        assert([audio.devices isEqual:speakers]);
+        audio.failedProbes = 1;
+        [audio checkHealth];
+        assert(audio.running && audio.lastError.length == 0);
+        audio.failedProbes = 2;
+        [audio checkHealth];
+        assert(!audio.running && audio.lastError.length > 0);
+        audio.deviceScan = nil;
+        assert(audio.devices.count == 0);
+
+        audio = Audio();
         assert(audio.applications.count == 2 && audio.created.count == 0);
         assert([audio.applications[0][@"volume"] floatValue] == 1);
         assert([audio setApplicationVolume:0.5 forID:@"music" error:nil]);
@@ -296,6 +340,11 @@ int main(void) {
         assert(browser.stopped);
         assert([mutePreference isEqual:testDefaults.values[UVApplicationPreferences]]);
         assert([music renderFirstSample] == 0); // no normal 10ms gain tail
+        // Volume keys and master slider both request an unmute. They must
+        // not briefly restore sound before the next health check runs.
+        audio.muted = NO;
+        assert(audio.muted && audio.applicationSafetyError.length > 0);
+        Close([music renderGain], 0);
         audio.failedProcesses = nil; audio.clock += 3;
         [audio refreshApplications];
         browser = audio.created.lastObject;
@@ -314,6 +363,75 @@ int main(void) {
         assert(!browser.stopped && audio.muted);
         assert(![audio.applications[1][@"applied"] boolValue]);
         assert([music renderFirstSample] == 0);
+        audio.muted = NO;
+        assert(audio.muted);
+        [audio stop];
+
+        // A slider at zero needs the same protection as the mute button.
+        // Resetting the app clears the broken silence requirement, but does
+        // not itself unmute the master.
+        [testDefaults.values removeAllObjects];
+        audio = Audio();
+        assert([audio setApplicationVolume:0.4 forID:@"music" error:nil]);
+        music = audio.created.lastObject;
+        assert([audio setApplicationVolume:0 forID:@"browser" error:nil]);
+        browser = audio.created.lastObject;
+        Close([music renderGain], 0.04);
+        browser.healthy = NO;
+        audio.failPrepare = YES;
+        [audio refreshApplications];
+        assert(browser.stopped && audio.muted && audio.applicationSafetyError.length);
+        audio.muted = NO;
+        assert(audio.muted && [music renderFirstSample] == 0);
+        [audio resetApplicationVolumes];
+        assert(audio.muted);
+        audio.muted = NO;
+        assert(!audio.muted && !audio.applicationSafetyError.length);
+        Close([music renderGain], 0.25);
+        [audio stop];
+
+        // An unmute can fail after the old tap broke, before the periodic
+        // check has run. Rollback must cover the original silent setting.
+        [testDefaults.values removeAllObjects];
+        audio = Audio();
+        assert([audio setApplicationMuted:YES forID:@"browser" error:nil]);
+        browser = audio.created.lastObject;
+        browser.healthy = NO;
+        audio.failPrepare = YES;
+        assert(![audio setApplicationMuted:NO forID:@"browser" error:&error]);
+        assert([audio.applications[1][@"muted"] boolValue]);
+        assert(audio.muted && audio.applicationSafetyError.length);
+        assert(![audio setApplicationVolume:0.7 forID:@"browser" error:&error]);
+        assert([audio.applications[1][@"muted"] boolValue]);
+        assert([audio.applications[1][@"volume"] floatValue] == 1);
+        assert([testDefaults.values[UVApplicationPreferences][@"browser"][@"muted"] boolValue]);
+        assert([testDefaults.values[UVApplicationPreferences][@"browser"][@"volume"] floatValue] == 1);
+        audio.failPrepare = NO;
+        assert([audio setApplicationVolume:0.6 forID:@"browser" error:nil]);
+        assert(![audio.applications[1][@"muted"] boolValue]);
+        assert(audio.muted && audio.applicationSafetyError.length);
+        audio.muted = NO;
+        Close([audio.created.lastObject renderGain], 0.09);
+        [audio stop];
+
+        // Dragging an existing app slider should not issue HAL reads for
+        // every other app, nor bypass an unhealthy target's failure.
+        [testDefaults.values removeAllObjects];
+        audio = Audio();
+        assert([audio setApplicationVolume:0.4 forID:@"music" error:nil]);
+        music = audio.created.lastObject;
+        assert([audio setApplicationVolume:0.5 forID:@"browser" error:nil]);
+        browser = audio.created.lastObject;
+        browser.healthChecks = 0;
+        for (unsigned i = 1; i <= 100; ++i)
+            assert([audio setApplicationVolume:(float)i / 100 forID:@"music" error:nil]);
+        assert(browser.healthChecks == 0 && audio.created.count == 2);
+        Close([music renderGain], 0.25);
+        Close([browser renderGain], 0.0625);
+        music.healthy = NO;
+        audio.failPrepare = YES;
+        assert(![audio setApplicationVolume:0.3 forID:@"music" error:&error]);
+        assert([audio.applications[0][@"volume"] floatValue] == 1);
         [audio stop];
 
         // Master mute remains authoritative through application process
@@ -398,18 +516,20 @@ int main(void) {
 
         // Corrupted persisted values are sanitized, and nonpersistent PID-only
         // sources never leave stale saved controls for a later reused PID.
-        testDefaults.values[UVApplicationPreferences] = @{@"music":@{@"volume":@"bad", @"muted":@[]}, @"invalid":@42};
+        testDefaults.values[UVApplicationPreferences] = @{@"music":@{@"volume":@"bad", @"muted":@[]},
+            @"invalid":@42, @"pid:42":@{@"volume":@0.1, @"muted":@YES}};
         audio = Audio();
         assert(audio.created.count == 0 && [audio.applications[0][@"volume"] floatValue] == 1);
         audio.discovery = @[Source(@"pid:42", @[@42])];
         [audio refreshApplications];
+        assert(![audio.applications[0][@"muted"] boolValue] && audio.created.count == 0);
         assert([audio setApplicationVolume:0.4 forID:@"pid:42" error:nil]);
         assert(!testDefaults.values[UVApplicationPreferences][@"pid:42"]);
         audio.discovery = @[]; [audio refreshApplications];
         audio.discovery = @[Source(@"pid:42", @[@44])]; [audio refreshApplications];
         assert([audio.applications[0][@"volume"] floatValue] == 1);
         [audio stop];
-        puts("Application audio: passed (gain, mute, helpers, restart, rollback, persistence, reset, output isolation, fail-closed mute).");
+        puts("Application audio: passed (device probes, gain, mute, helpers, restart, rollback, persistence, reset, output isolation, zero-level and mute protection, slider isolation).");
     }
     return 0;
 }

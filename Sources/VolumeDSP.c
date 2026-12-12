@@ -5,9 +5,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+enum { VDResetFeedback = 1, VDResetGain = 2 };
+
 struct VDState {
     _Atomic float requestedGain;
-    _Atomic uint32_t immediateMute;
+    _Atomic uint32_t pendingResets;
     _Atomic uint64_t callbacks;
     _Atomic uint64_t frames;
     _Atomic float inputPeak;
@@ -120,7 +122,7 @@ VDState *VDCreate(double sampleRate, float initialGain) {
     if (!state) return NULL;
     const float gain = VDClampGain(initialGain);
     atomic_init(&state->requestedGain, gain);
-    atomic_init(&state->immediateMute, 0);
+    atomic_init(&state->pendingResets, 0);
     atomic_init(&state->callbacks, 0);
     atomic_init(&state->frames, 0);
     atomic_init(&state->inputPeak, 0);
@@ -130,7 +132,7 @@ VDState *VDCreate(double sampleRate, float initialGain) {
     atomic_init(&state->requestedFeedback, 0);
     atomic_init(&state->feedbackCount, 0);
     atomic_init(&state->reportedFeedbackRemaining, 0);
-    if (!atomic_is_lock_free(&state->immediateMute) ||
+    if (!atomic_is_lock_free(&state->pendingResets) ||
         !atomic_is_lock_free(&state->requestedGain) ||
         !atomic_is_lock_free(&state->callbacks) ||
         !atomic_is_lock_free(&state->frames) ||
@@ -167,16 +169,24 @@ VDState *VDCreate(double sampleRate, float initialGain) {
 
 void VDDestroy(VDState *state) { free(state); }
 
+static void VDRequestGain(VDState *state, float gain, uint32_t resets) {
+    if (!state) return;
+    atomic_store_explicit(&state->requestedGain, gain, memory_order_relaxed);
+    if (gain == 0) {
+        /* A mute and unmute can both arrive before the next callback.
+         * Cancel old requests now, and the active tone on the audio thread. */
+        atomic_store_explicit(&state->requestedFeedback, 0, memory_order_relaxed);
+        atomic_fetch_or_explicit(&state->pendingResets, resets | VDResetFeedback,
+                                 memory_order_release);
+    }
+}
+
 void VDSetGain(VDState *state, float linearGain) {
-    if (state)
-        atomic_store_explicit(&state->requestedGain, VDClampGain(linearGain),
-                              memory_order_relaxed);
+    VDRequestGain(state, VDClampGain(linearGain), 0);
 }
 
 void VDMuteImmediately(VDState *state) {
-    if (!state) return;
-    atomic_store_explicit(&state->requestedGain, 0, memory_order_relaxed);
-    atomic_store_explicit(&state->immediateMute, 1, memory_order_release);
+    VDRequestGain(state, 0, VDResetGain);
 }
 
 void VDTriggerFeedback(VDState *state) {
@@ -192,18 +202,15 @@ void VDProcess(VDState *state, const AudioBufferList *input,
         return;
     }
     atomic_fetch_add_explicit(&state->callbacks, 1, memory_order_relaxed);
-    if (atomic_exchange_explicit(&state->immediateMute, 0, memory_order_acquire)) {
+    uint32_t resets = atomic_exchange_explicit(&state->pendingResets, 0, memory_order_acquire);
+    if (resets & VDResetGain) {
         state->currentGain = 0;
         state->rampTarget = 0;
         state->rampRemaining = 0;
-        state->feedbackRemaining = 0;
-        atomic_store_explicit(&state->requestedFeedback, 0, memory_order_relaxed);
     }
     VDStartRampIfNeeded(state);
-    if (state->rampTarget == 0.0f) {
+    if ((resets & VDResetFeedback) || state->rampTarget == 0.0f)
         state->feedbackRemaining = 0;
-        atomic_store_explicit(&state->requestedFeedback, 0, memory_order_relaxed);
-    }
     VDLayout inLayout, outLayout;
     const int outputValid = VDReadLayout(output, &outLayout);
     const int inputValid = VDReadLayout(input, &inLayout);

@@ -31,3 +31,12 @@ test('pointer-up waits for the last outstanding change, and errors can reconcile
   state.end();
   assert.deepEqual(rendered.at(-1), []);
 });
+
+test('unrelated pointer releases and window blurs do not repaint every row', () => {
+  let renders = 0;
+  const state = new PopupState(() => renders++);
+  state.receive(snapshot(1, 0.4));
+  state.gesture(false);
+  state.gesture(false);
+  assert.equal(renders, 1);
+});

@@ -284,6 +284,22 @@ static void testFeedbackMuteAndInvalidInput(void) {
     VDProcess(state, &in, &out);
     assert(VDGetStats(state).feedbackCount == 1);
     for (unsigned sample = 0; sample < 2 * frames; ++sample) assert(output[sample] == 0.0f);
+    /* Both state changes can arrive between consecutive callbacks. A rapid
+     * unmute must not revive the interrupted or queued confirmation. */
+    VDTriggerFeedback(state);
+    VDProcess(state, &in, &out);
+    assert(VDGetStats(state).feedbackCount == 2);
+    VDTriggerFeedback(state);
+    VDSetGain(state, 0);
+    VDSetGain(state, 1);
+    VDProcess(state, &in, &out);
+    assert(VDGetStats(state).feedbackFramesRemaining == 0);
+    assert(VDGetStats(state).feedbackCount == 2 && VDGetStats(state).outputPeak == 0);
+    VDSetGain(state, 0);
+    VDSetGain(state, 1);
+    VDTriggerFeedback(state); // a new request after the unmute is valid
+    VDProcess(state, &in, &out);
+    assert(VDGetStats(state).feedbackCount == 3 && VDGetStats(state).outputPeak > 0);
     VDDestroy(state);
     VDTriggerFeedback(NULL);
 }

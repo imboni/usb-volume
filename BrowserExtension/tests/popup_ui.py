@@ -70,6 +70,13 @@ with sync_playwright() as p:
     def screenshot(name):
         page.locator('body').screenshot(path=str(output / name))
 
+    # The popup must not allow another capture while waiting for its first snapshot.
+    load('initializing')
+    expect(page.locator('#enable')).to_be_disabled()
+    page.evaluate('window.__fixture.finishInitialState()')
+    expect(page.locator('#enable')).to_be_hidden()
+    expect(page.locator('.tab-row')).to_have_count(3)
+
     # Three independent pages, long-title truncation, muted state, native accessibility.
     load()
     expect(page.locator('.tab-row')).to_have_count(3)

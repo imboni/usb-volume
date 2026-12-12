@@ -34,14 +34,15 @@
 
 @interface UVDetectionTestKeys : UVMediaKeys
 @property(nonatomic) BOOL testActive;
+@property(nonatomic) BOOL permissionMissing;
 @property(nonatomic) NSUInteger startCount;
 @property(nonatomic) NSUInteger stopCount;
 @end
 
 @implementation UVDetectionTestKeys
 - (BOOL)active { return self.testActive; }
-- (BOOL)needsPermission { return NO; }
-- (BOOL)start { self.startCount++; self.testActive = YES; return YES; }
+- (BOOL)needsPermission { return self.permissionMissing; }
+- (BOOL)start { self.startCount++; self.testActive = !self.permissionMissing; return self.testActive; }
 - (void)stop { self.stopCount++; self.testActive = NO; }
 - (void)requestPermission { assert(!"Device detection must not request permission."); }
 @end
@@ -146,6 +147,61 @@ static void TestAcceptanceStartsOnce(void) {
     [app refreshDevices];
     DrainMainQueue();
     assert(Audio(app).startCount == 1 && app.promptCount == 1);
+}
+
+static void TestPanelActivation(void) {
+    UVDetectionTestDelegate *app = App(@[Device(@"internal", NO), Device(@"usb-a", YES)]);
+    [app refreshDevices];
+    [app declineDetectedDevice:nil];
+    assert(app.pendingDeviceUID == nil && !app.selectedUID);
+    assert([[app activationDevice][@"uid"] isEqual:@"usb-a"]);
+    [app retry:nil];
+    [app retry:nil];
+    DrainMainQueue();
+    assert(Audio(app).startCount == 1 && [Audio(app).startedUID isEqual:@"usb-a"]);
+    assert(app.preferenceSaves == 1);
+
+    // Turning off automatic prompts must leave manual enabling available,
+    // even if the previously selected device is no longer connected.
+    app = App(@[DeviceWithID(@"usb-b", YES, 40)]);
+    app.detectionEnabled = NO;
+    app.selectedUID = @"unplugged";
+    [app refreshDevices];
+    assert([[app activationDevice][@"uid"] isEqual:@"usb-b"]);
+    Audio(app).snapshot = @[DeviceWithID(@"usb-b", YES, 41)];
+    [app retry:nil];
+    DrainMainQueue();
+    assert(app.promptCount == 0 && app.preferenceSaves == 0 && Audio(app).startCount == 0);
+    [app toggleAudio:nil];
+    DrainMainQueue();
+    assert([Audio(app).startedUID isEqual:@"usb-b"] && app.preferenceSaves == 1);
+
+    app = App(@[Device(@"usb-a", YES), Device(@"usb-b", YES)]);
+    app.detectionEnabled = NO;
+    [app refreshDevices];
+    assert(![app activationDevice]); // require a choice
+    app.selectedUID = @"usb-b";
+    assert([[app activationDevice][@"uid"] isEqual:@"usb-b"]);
+}
+
+static void TestKeyboardRetryAndRevocation(void) {
+    UVDetectionTestDelegate *app = App(@[Device(@"usb-a", YES)]);
+    [app refreshDevices];
+    [app enableDetectedDevice:nil];
+    DrainMainQueue();
+    assert(Keys(app).active);
+    app.mediaKeyConfirmed = YES;
+    app.mediaChangedKeys = 1;
+    [app enableMediaKeys:nil];
+    assert(Keys(app).startCount == 2 && Keys(app).stopCount == 1 && Keys(app).active);
+    assert(!app.mediaKeyConfirmed && !app.mediaChangedKeys);
+    assert(Audio(app).startCount == 1 && Audio(app).stopCount == 0);
+    Keys(app).permissionMissing = YES;
+    for (int i = 0; i < 4; i++) [app poll:nil];
+    assert(!Keys(app).active && !app.mediaKeys.enabled && Audio(app).running);
+    Keys(app).permissionMissing = NO;
+    for (int i = 0; i < 4; i++) [app poll:nil];
+    assert(Keys(app).active && Audio(app).startCount == 1);
 }
 
 static void TestDisconnectedPromptCannotStart(void) {
@@ -253,6 +309,25 @@ static void TestQueuedStartCannotReplaceNewSelection(void) {
     assert(Audio(app).startCount == 1 && [Audio(app).startedUID isEqual:@"usb-b"]);
     assert([app.selectedUID isEqual:@"usb-b"] && !app.performingStart);
     assert(Keys(app).startCount == 1);
+}
+
+static void TestStaleDeviceMenuPreservesPlayback(void) {
+    NSDictionary *a = DeviceWithID(@"usb-a", YES, 11);
+    UVDetectionTestDelegate *app = App(@[a, DeviceWithID(@"usb-b", YES, 12)]);
+    app.detectionEnabled = NO;
+    app.selectedUID = @"usb-a";
+    Audio(app).testRunning = YES;
+    [app refreshDevices];
+    NSMenuItem *choice = [[NSMenuItem alloc] initWithTitle:@"B" action:nil keyEquivalent:@""];
+    choice.representedObject = @"usb-b";
+    choice.tag = 12;
+    Audio(app).snapshot = @[a];
+    [app chooseDevice:choice];
+    Audio(app).snapshot = @[a, DeviceWithID(@"usb-b", YES, 13)];
+    [app chooseDevice:choice];
+    DrainMainQueue();
+    assert([app.selectedUID isEqual:@"usb-a"] && Audio(app).running);
+    assert(!Audio(app).stopCount && !Audio(app).startCount && !app.preferenceSaves);
 }
 
 static void TestStandbyDoesNotStartKeyboardTap(void) {
@@ -367,12 +442,15 @@ int main(void) {
     @autoreleasepool {
         TestArrivalAndDecline();
         TestAcceptanceStartsOnce();
+        TestPanelActivation();
+        TestKeyboardRetryAndRevocation();
         TestDisconnectedPromptCannotStart();
         TestDetectionPreference();
         TestActiveRouteAndDisconnection();
         TestPauseDoesNotRestart();
         TestQueuedStartRechecksPresence();
         TestQueuedStartCannotReplaceNewSelection();
+        TestStaleDeviceMenuPreservesPlayback();
         TestStandbyDoesNotStartKeyboardTap();
         TestReplacedActiveDeviceStopsAndOffersAgain();
         TestReplacedPromptNeedsFreshConfirmation();

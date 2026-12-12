@@ -16,6 +16,10 @@ export class PopupState {
   }
   begin() { this.pending++; }
   end() { this.pending = Math.max(0, this.pending - 1); this.flush(); }
-  gesture(active) { this.dragging = active; this.flush(); }
+  gesture(active) {
+    if (this.dragging === active) return;
+    this.dragging = active;
+    this.flush();
+  }
   flush() { if (!this.pending && !this.dragging && this.latest.revision >= 0) this.render(this.latest.tabs); }
 }

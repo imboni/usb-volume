@@ -38,6 +38,9 @@
       sendMessage(message) {
         fixture.calls.push(structuredClone(message));
         const result = queue.then(async () => {
+          if (scenario === 'initializing' && message.action === 'state') {
+            await new Promise(resolve => { fixture.finishInitialState = resolve; });
+          }
           if (fixture.latency) await new Promise(resolve => setTimeout(resolve, fixture.latency));
           if (scenario === 'disconnected') return { ok: false, error: 'Audio processor unavailable' };
           if (fixture.failNext || (scenario === 'error' && message.action === 'start')) {

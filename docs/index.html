@@ -11,21 +11,22 @@
 <link rel="canonical" href="https://imboni.github.io/usb-volume/"><link rel="icon" type="image/svg+xml" href="./assets/favicon.svg"><link rel="apple-touch-icon" href="./assets/app-icon.png">
 <link rel="stylesheet" href="./styles.css"><script src="./app.js" defer></script><title>USB Volume — Every sound. At your level.</title>
 </head>
-<body>
+<body id="top">
 <a class="skip-link" href="#main" data-i18n="skip">Skip to content</a>
 <header class="site-header wrap">
-<a class="brand" href="./"><img src="./assets/app-icon.png" width="38" height="38" alt=""><span>USB Volume</span></a>
+<a class="brand" href="#top"><img src="./assets/app-icon.png" width="38" height="38" alt=""><span>USB Volume</span></a>
 <nav data-i18n-aria="nav" aria-label="Main navigation"><a class="nav-section" href="#controls" data-i18n="controls">Controls</a><a class="nav-section" href="#install" data-i18n="install">Install</a><a class="source-link" href="https://github.com/imboni/usb-volume">GitHub ↗</a>
-<label><span class="sr-only" data-i18n="language">Language</span><select id="language" aria-label="Language" data-i18n-aria="language">
+<label hidden><span class="sr-only" data-i18n="language">Language</span><select id="language" aria-label="Language" data-i18n-aria="language">
 <option value="en" lang="en">English</option><option value="zh-Hans" lang="zh-Hans">简体中文</option><option value="zh-Hant" lang="zh-Hant">繁體中文</option><option value="ja" lang="ja">日本語</option><option value="ko" lang="ko">한국어</option><option value="fr" lang="fr">Français</option><option value="de" lang="de">Deutsch</option><option value="es" lang="es">Español</option><option value="it" lang="it">Italiano</option><option value="pt-BR" lang="pt-BR">Português</option><option value="ru" lang="ru">Русский</option><option value="ar" lang="ar">العربية</option><option value="hi" lang="hi">हिन्दी</option><option value="id" lang="id">Indonesia</option>
 </select></label></nav></header>
+<p class="wrap" id="language-status" role="status"><span data-i18n="languageError" hidden>Couldn’t load this language. Please try again.</span></p>
 <main id="main" tabindex="-1">
 <section class="hero wrap" aria-labelledby="hero-title">
 <div class="hero-copy"><p class="eyebrow" data-i18n="eyebrow">A little mixer for your Mac</p>
 <h1 id="hero-title"><span data-i18n="headline1">Every sound.</span><span data-i18n="headline2">At your level.</span></h1>
 <p class="intro" data-i18n="intro">Give your USB speakers a volume control. Keep music, meetings, and browser tabs in balance.</p>
 <div class="hero-actions"><a class="button primary download" href="https://github.com/imboni/usb-volume/releases/download/v0.3.0/USBVolume-0.3.0-arm64.zip"><span data-i18n="download">Download for Mac</span><span aria-hidden="true">↓</span></a><a class="release-link" href="https://github.com/imboni/usb-volume/releases/tag/v0.3.0">v0.3.0 ↗</a></div>
-<p class="requirements">macOS 14.2+ <span aria-hidden="true">·</span> Apple Silicon <span aria-hidden="true">·</span> <span data-i18n="free">Free & open source</span></p></div>
+<p class="requirements"><bdi dir="ltr">macOS 14.2+</bdi> <span aria-hidden="true">·</span> Apple Silicon <span aria-hidden="true">·</span> <span data-i18n="free">Free & open source</span></p></div>
 <figure class="hero-visual"><div class="menu-strip" aria-hidden="true"><span>USB Volume</span><span class="menu-status">◖))</span><span>9:41</span></div><div class="mixer-frame"><img id="hero-screenshot" src="./assets/mixer-light-en.png" width="600" height="524" alt="Master volume and three app controls in the native menu bar panel" data-i18n-alt="mixerAlt" fetchpriority="high"></div><figcaption data-i18n="screenshotNote">Actual interface, sample audio sources.</figcaption></figure>
 </section>
 <section class="controls wrap" id="controls" aria-labelledby="controls-title"><div class="section-heading"><h2 id="controls-title" data-i18n="controlsTitle">One place for the whole mix.</h2><p data-i18n="controlsIntro">Only the controls you reach for.</p></div>
@@ -42,9 +43,10 @@
 <details><summary data-i18n="q1">Will it work with my speakers?</summary><p data-i18n="a1">Designed for stereo USB output devices with no input channels, on macOS 14.2+ and Apple Silicon. Hardware compatibility varies. Apps must output to the selected speaker to appear as controllable.</p></details>
 <details><summary data-i18n="q2">How do the three volume levels work together?</summary><p data-i18n="a2">Master, app, and tab volume combine. An app at 100% follows the master level; reducing it adds attenuation. Tab controls live in the extension, not the Mac panel. Safari has no per-tab support; app grouping depends on the audio processes reported by macOS.</p></details>
 <details><summary data-i18n="q3">Why does macOS ask to record audio?</summary><p data-i18n="a3">The permission lets the app read playback audio, adjust its level, and send it to your speakers. Audio is processed in memory and is never saved or uploaded. Media keys separately require Accessibility permission.</p></details>
-<details><summary data-i18n="q4">What happens when I quit?</summary><p data-i18n="a4">The speaker returns to its original volume, which may be louder. Pause playback before quitting or stopping control. Disconnecting leaves the app on standby; reconnecting asks whether to enable it.</p></details>
+<details><summary data-i18n="keysQuestion">Why don’t the keyboard volume keys work?</summary><p data-i18n="keysAnswer">Check that the master slider works and your speakers are the default output. In Settings, authorize Keyboard volume keys. If the top row sends function keys, hold Fn while pressing a volume key.</p></details>
+<details><summary data-i18n="q4">What happens when I quit?</summary><p data-i18n="a4">The speakers return to their original volume, which may be louder. Pause playback before quitting or stopping control. With automatic detection on, the app asks whether to enable control when you reconnect.</p></details>
 <details><summary data-i18n="q5">What are the current limitations?</summary><p data-i18n="a5">The system volume slider may remain disabled. Creating an app audio route can briefly interrupt playback. Tab settings reset after a browser restart. Protected media and other audio processors may affect compatibility.</p></details></div></section>
 <section class="open-source wrap"><div><h2 data-i18n="openTitle">A small app, out in the open.</h2><p data-i18n="openBody">MIT licensed. Read the code, report a device, improve a translation, or build it yourself.</p></div><a class="button secondary" href="https://github.com/imboni/usb-volume" data-i18n="viewSource">Explore the source ↗</a></section>
 </main>
-<footer class="site-footer wrap"><span>USB Volume <span class="version">0.3.0</span></span><div><a href="https://github.com/imboni/usb-volume/releases" data-i18n="releases">Releases</a><a href="https://github.com/imboni/usb-volume/issues" data-i18n="issues">Report an issue</a><a href="https://github.com/imboni/usb-volume/blob/main/LICENSE">MIT</a></div></footer><p class="sr-only" id="language-status" role="status"></p>
+<footer class="site-footer wrap"><span>USB Volume <span class="version">0.3.0</span></span><div><a href="https://github.com/imboni/usb-volume/releases" data-i18n="releases">Releases</a><a href="https://github.com/imboni/usb-volume/issues" data-i18n="issues">Report an issue</a><a href="https://github.com/imboni/usb-volume/blob/main/LICENSE">MIT</a></div></footer>
 </body></html>

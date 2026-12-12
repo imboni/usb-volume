@@ -34,7 +34,7 @@ USB speakers sometimes leave the macOS volume control disabled. USB Volume adds 
 - **Master volume and mute** for the selected USB speaker.
 - **Per-app volume and mute**, remembered when apps reopen. Nested browser helper processes are grouped with their app where identifiable.
 - **Per-tab volume** with the included Chrome / Edge extension.
-- **A compact, native interface**: 300 px wide, keyboard navigation, accessible controls, and subtle motion that respects Reduce Motion.
+- **A compact, native interface** with a 300-point panel, keyboard navigation, accessible controls, and subtle motion that respects Reduce Motion.
 - **Automatic USB detection**, standby on disconnect, optional launch at login, media keys, and adjustment feedback.
 - **14 languages** in the app, extension, and website, including right-to-left Arabic.
 
@@ -49,7 +49,7 @@ English · 简体中文 · 繁體中文 · 日本語 · 한국어 · Français �
 3. Connect your USB speaker, enable control, and allow **system audio recording** when prompted.
 4. Click the menu bar icon. Start at a low level and adjust.
 
-Media keys separately require Accessibility permission. A locally signed update may require renewed authorization. You can use the on-screen controls without media-key access.
+If you missed the **Enable** prompt, right-click the menu bar icon and choose your speaker under **Output Device**. Turn on **Automatically detect USB speakers** in Settings to get the prompt on reconnect.
 
 [Release notes](CHANGELOG.md) · [SHA-256 checksums](https://github.com/imboni/usb-volume/releases/download/v0.3.0/SHA256SUMS.txt)
 
@@ -62,11 +62,22 @@ Media keys separately require Accessibility permission. A locally signed update 
 | Scroll the app list | Browse the list. Hold **Option** while scrolling a slider to adjust it. |
 | Reset icon | Restore all saved app levels to 100% and clear app mutes; master volume stays unchanged. |
 | Browser icon | Open the browser extension setup guide and included files. |
-| Settings icon / right-click menu | Change language, output device, detection, login behavior, and feedback. |
+| Settings icon | Change language, detection, login behavior, keyboard access, and feedback. |
+| Right-click the menu bar icon | Select the output device, pause control, or reconnect. |
 
 Play audio to let an app appear. Only apps sending audio to the selected output are controllable. Master and app levels combine: **100% app volume adds no attenuation**; lower levels further reduce the master output. App discovery refreshes periodically, so a new process may initially play at the master level before its saved setting is applied.
 
 **Pause playback before quitting or stopping control.** The speaker returns to its original volume and may become louder. If a muted app’s independent route fails, USB Volume mutes the master output and shows an error; clear master mute manually after resolving it. App mute is a convenience control, not a privacy boundary.
+
+### Keyboard volume keys
+
+Open **Settings → Keyboard volume keys → Authorize…** to grant Accessibility access. Volume up, volume down, and mute control the master level when USB Volume controls the default output. Hold **Shift + Option** for finer adjustments. The on-screen sliders work without keyboard access.
+
+#### If the keys still don’t work
+
+1. Confirm the master slider works and your USB speaker is the current Mac output. If the top row sends function keys, hold **Fn** while pressing a volume key.
+2. If the app still requests permission after an update, remove the old USB Volume entry from the Accessibility list under **System Settings → Privacy & Security**. Add the installed copy from Applications and enable it again.
+3. For a read-only check, run `"/Applications/USB 音量.app/Contents/MacOS/USBVolume" --status` before and after pressing volume down. An increase in `mediaKeys.recognizedMediaEvents` means the app received the key. An increase in `ui.mediaKeyActionCount` means it handled the press.
 
 ## Control individual browser tabs
 

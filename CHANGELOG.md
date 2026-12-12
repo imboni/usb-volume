@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- The panel shows the connected speaker and an Enable button after a dismissed prompt. Pausing hides stale app rows. Device selection checks for disconnects and replacements before switching.
+- Keyboard settings confirm an actual volume key press. Retry switches between HID and session delivery without interrupting playback.
+- A broken muted or zero-volume app route keeps master output muted until the route is safe and the user explicitly unmutes. Moving a slider cannot clear this protection.
+- App sliders now update volume and mute together. Faster refreshes avoid repeated work on unrelated audio routes, and a quick mute cancels pending feedback tones.
+- The browser extension combines pending slider updates, releases idle capture pages and keeps page titles and addresses out of session storage.
+- Improved localized keyboard help, website language fallback, right-to-left display, and validation of packaged translations and extension files.
+
 ## 0.3.0 — 2026-10-31
 
 This release brings the previously local-only mixer and browser companion to the public release channel.

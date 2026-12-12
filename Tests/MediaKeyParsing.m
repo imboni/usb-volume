@@ -9,7 +9,52 @@
 @interface UVMediaKeys (ParsingTests)
 - (BOOL)consumeMediaEvent:(NSEvent *)event;
 - (CGEventRef)filterCGEvent:(CGEventRef)event type:(CGEventType)type;
+- (BOOL)installTapAtLocation:(CGEventTapLocation)location;
 @end
+
+// Exercise installation order and recovery with no connection to WindowServer.
+@interface UVTapFixture : UVMediaKeys
+@property(nonatomic) NSMutableArray<NSNumber *> *attempts;
+@property(nonatomic) BOOL denied;
+@property(nonatomic) BOOL unavailableHID;
+@property(nonatomic) BOOL unavailableSession;
+@property(nonatomic) BOOL installed;
+@end
+@implementation UVTapFixture
+- (BOOL)needsPermission { return self.denied; }
+- (BOOL)active { return self.installed; }
+- (void)stop { self.installed = NO; [super stop]; }
+- (BOOL)installTapAtLocation:(CGEventTapLocation)location {
+    assert(!self.installed);
+    [self.attempts addObject:@(location)];
+    self.installed = location == kCGHIDEventTap ? !self.unavailableHID : !self.unavailableSession;
+    return self.installed;
+}
+@end
+
+static void TestTapRecovery(void) {
+    UVTapFixture *keys = [UVTapFixture new];
+    keys.attempts = [NSMutableArray array];
+    keys.denied = YES;
+    assert(![keys start] && !keys.attempts.count);
+    keys.denied = NO;
+    assert([keys start] && [keys start]);
+    assert([keys.attempts isEqual:@[@(kCGHIDEventTap)]]);
+    [keys.attempts removeAllObjects];
+    assert([keys retry] && [keys start]);
+    assert([keys.attempts isEqual:@[@(kCGSessionEventTap)]]);
+    keys.unavailableHID = YES;
+    [keys.attempts removeAllObjects];
+    assert([keys retry]);
+    assert(([keys.attempts isEqual:@[@(kCGHIDEventTap), @(kCGSessionEventTap)]]));
+    assert([keys.diagnostics[@"hidCreationFailed"] boolValue]);
+    keys.unavailableSession = YES;
+    assert(![keys retry] && !keys.active);
+    keys.unavailableHID = NO;
+    assert([keys start]);
+    keys.denied = YES;
+    assert(![keys start] && !keys.active);
+}
 
 @interface UVMediaKeys (ParsingTestHelpers)
 - (BOOL)consumeAndDrain:(NSEvent *)event;
@@ -39,6 +84,7 @@ static NSEvent *Media(uint16_t key, uint8_t state, BOOL repeat,
 
 int main(void) {
     @autoreleasepool {
+        TestTapRecovery();
         UVMediaKeys *keys = [UVMediaKeys new];
         __block NSUInteger calls = 0;
         __block UVMediaKey last = UVMediaKeyMute;
@@ -162,6 +208,17 @@ int main(void) {
         DrainMainQueue();
         assert(order.count == 3);
         assert([asyncKeys.diagnostics[@"cancelledDeliveries"] unsignedLongLongValue] == 3);
+
+        for (NSNumber *interruption in @[@(kCGEventTapDisabledByTimeout), @(kCGEventTapDisabledByUserInput)]) {
+            asyncOwnsOutput = YES;
+            assert([asyncKeys consumeMediaEvent:up]);
+            [asyncKeys filterCGEvent:NULL type:(CGEventType)interruption.unsignedIntValue];
+            assert([asyncKeys consumeMediaEvent:release]);
+            DrainMainQueue();
+            assert(order.count == 3);
+        }
+        assert([asyncKeys.diagnostics[@"timeouts"] integerValue] == 1);
+        assert([asyncKeys.diagnostics[@"userDisabled"] integerValue] == 1);
 
         // Unknown media keys and ordinary keys preserve the original event
         // pointer and do not enqueue work through the production callback path.

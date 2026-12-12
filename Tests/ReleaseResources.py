@@ -2,11 +2,15 @@
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
+import argparse
 import json
 import plistlib
 import re
 
 ROOT = Path(__file__).resolve().parents[1]
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--app', type=Path, help='Also compare a built .app to its source resources.')
+args = parser.parse_args()
 
 def load_json(path):
     def pairs(items):
@@ -63,8 +67,8 @@ for relative in ['docs/index.html', 'README.md', 'README.zh-CN.md', 'CONTRIBUTIN
         assert parsed.keys == english.keys() - {'title', 'description'}
         assert parsed.languages == languages
 
-for language in ['en', 'zh']:
-    for kind in ['mixer-light', 'mixer-dark', 'browser-light']:
+for language in ['en', 'zh', 'ar']:
+    for kind in ['mixer-light', 'mixer-dark'] + (['browser-light'] if language != 'ar' else []):
         image = ROOT / f'docs/assets/{kind}-{language}.png'
         assert image.read_bytes().startswith(b'\x89PNG\r\n\x1a\n'), f'Missing screenshot: {image}'
 assert (ROOT / f'releases/v{version}.md').exists()
@@ -73,3 +77,31 @@ assert manifest.get('default_locale') == 'en'
 extension_codes = {'zh-Hans': 'zh_CN', 'zh-Hant': 'zh_TW', 'pt-BR': 'pt_BR'}
 assert {p.name for p in (ROOT / 'BrowserExtension/_locales').iterdir() if p.is_dir()} == {extension_codes.get(code, code) for code in languages}
 print(f'Release {version}: versions, {len(languages)} website/extension languages, {len(english)} website keys, links and screenshots passed.')
+
+if args.app:
+    contents = args.app / 'Contents'
+    resources = contents / 'Resources'
+    assert plistlib.loads((contents / 'Info.plist').read_bytes()) == info
+    assert (contents / 'MacOS' / info['CFBundleExecutable']).is_file()
+    assert (resources / 'AppIcon.icns').read_bytes() == (ROOT / 'Resources/AppIcon.icns').read_bytes()
+    assert (resources / 'LICENSE').read_bytes() == (ROOT / 'LICENSE').read_bytes()
+    assert {p.stem for p in resources.glob('*.lproj')} == languages
+    for language in languages:
+        source = load_json(ROOT / f'Resources/Localization/{language}.json')
+        folder = resources / f'{language}.lproj'
+        assert plistlib.loads((folder / 'Localizable.strings').read_bytes()) == source, language
+        localized = plistlib.loads((folder / 'InfoPlist.strings').read_bytes())
+        assert localized['CFBundleDisplayName'] == source[info['CFBundleDisplayName']], language
+        assert localized['NSAudioCaptureUsageDescription'] == source[info['NSAudioCaptureUsageDescription']], language
+
+    extension = ROOT / 'BrowserExtension'
+    files = {p.name: p for p in extension.iterdir() if p.suffix in {'.js', '.html', '.css'} or
+             p.name in {'manifest.json', 'README.md'}}
+    files.update({str(p.relative_to(extension)): p for p in extension.glob('_locales/*/messages.json')})
+    files['LICENSE'] = ROOT / 'LICENSE'
+    shipped = resources / 'BrowserExtension'
+    actual = {str(p.relative_to(shipped)) for p in shipped.rglob('*') if p.is_file()}
+    assert actual == files.keys(), f'Missing or unexpected extension files: {actual ^ files.keys()}'
+    for name, path in files.items():
+        assert path.read_bytes() == (shipped / name).read_bytes(), f'Stale extension file: {name}'
+    print(f'Built application: {len(languages)} native catalogs and {len(files)} extension files match source.')

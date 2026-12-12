@@ -35,6 +35,8 @@ static NSTextField *UVSettingsLabel(NSString *text, CGFloat size) {
 @property(nonatomic) BOOL updatingLogin;
 @property(nonatomic) BOOL keyboardActive;
 @property(nonatomic) BOOL keyboardNeedsPermission;
+@property(nonatomic) BOOL keyboardRouteOwned;
+@property(nonatomic) BOOL keyboardConfirmed;
 @property(nonatomic, copy) NSString *loginError;
 @property(nonatomic) SMAppServiceStatus lastLoginStatus;
 @property(nonatomic) BOOL hasLoginStatus;
@@ -223,6 +225,7 @@ static NSTextField *UVSettingsLabel(NSString *text, CGFloat size) {
     }
     [self updateDirectionalConstraints];
     [self refreshPreferences];
+    [self refreshKeyboardStatus];
     [self resizeForLocalizedContent];
 }
 
@@ -379,22 +382,35 @@ static NSTextField *UVSettingsLabel(NSString *text, CGFloat size) {
     if (self.automaticDetectionChanged) self.automaticDetectionChanged();
 }
 
-- (void)updateKeyboardActive:(BOOL)active needsPermission:(BOOL)needsPermission {
+- (void)updateKeyboardActive:(BOOL)active needsPermission:(BOOL)needsPermission
+                  routeOwned:(BOOL)routeOwned confirmed:(BOOL)confirmed {
     if (!NSThread.isMainThread) {
-        dispatch_async(dispatch_get_main_queue(), ^{ [self updateKeyboardActive:active needsPermission:needsPermission]; });
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self updateKeyboardActive:active needsPermission:needsPermission routeOwned:routeOwned confirmed:confirmed];
+        });
         return;
     }
+    if (self.keyboardActive == active && self.keyboardNeedsPermission == needsPermission &&
+        self.keyboardRouteOwned == routeOwned && self.keyboardConfirmed == confirmed) return;
     self.keyboardActive = active;
     self.keyboardNeedsPermission = needsPermission;
+    self.keyboardRouteOwned = routeOwned;
+    self.keyboardConfirmed = confirmed;
     [self refreshKeyboardStatus];
     [self resizeForLocalizedContent];
 }
 
 - (void)refreshKeyboardStatus {
-    self.keyboardStatusLabel.stringValue = self.keyboardActive ? UVL(@"已启用") : self.keyboardNeedsPermission ? UVL(@"需要系统授权") : UVL(@"暂未启用");
-    self.keyboardPermissionButton.hidden = self.keyboardActive;
+    if (self.keyboardNeedsPermission) self.keyboardStatusLabel.stringValue = UVL(@"需要系统授权");
+    else if (!self.keyboardRouteOwned) self.keyboardStatusLabel.stringValue = UVL(@"启用音量控制后可调节");
+    else if (!self.keyboardActive) self.keyboardStatusLabel.stringValue = UVL(@"暂未启用");
+    else self.keyboardStatusLabel.stringValue = self.keyboardConfirmed ? UVL(@"已收到音量键") : UVL(@"按音量键测试");
+    self.keyboardPermissionButton.hidden = !self.keyboardNeedsPermission && !self.keyboardRouteOwned;
     self.keyboardPermissionButton.title = self.keyboardNeedsPermission ? UVL(@"授权…") : UVL(@"重试");
     self.keyboardPermissionButton.accessibilityLabel = self.keyboardPermissionButton.title;
+    self.keyboardPermissionButton.toolTip = self.keyboardNeedsPermission ?
+        UVL(@"请在系统设置 → 隐私与安全性 → 辅助功能中允许「USB 音量」控制键盘音量键。") : UVL(@"重新监听音量键");
+    self.keyboardPermissionButton.accessibilityHelp = self.keyboardPermissionButton.toolTip;
 }
 
 - (void)requestKeyboardPermission:(id)sender {

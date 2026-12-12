@@ -1,6 +1,7 @@
 """Browser checks for the shipped static product site; no external requests needed."""
 import argparse
 import json
+import plistlib
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 
@@ -12,6 +13,7 @@ base = args.base.rstrip('/') + '/'
 output = Path(args.output); output.mkdir(parents=True, exist_ok=True)
 root = Path(__file__).resolve().parents[1]
 languages = sorted(path.stem for path in (root / 'docs/locales').glob('*.json'))
+version = plistlib.loads((root / 'Info.plist').read_bytes())['CFBundleShortVersionString']
 
 with sync_playwright() as p:
     browser = p.chromium.launch(channel='chrome', headless=True)
@@ -28,7 +30,20 @@ with sync_playwright() as p:
             expect(page.locator('h1')).to_contain_text(messages['headline1'])
             expect(page).to_have_title(messages['title'])
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), f'Overflow: {language}/{width}'
-            assert page.locator('[data-i18n]').evaluate_all('(nodes) => nodes.every(node => node.textContent.trim())')
+            # Include the built-in English page and every accessibility attribute.
+            assert page.evaluate('''(messages) => {
+                const matches = (selector, read, key) => [...document.querySelectorAll(selector)]
+                    .every(node => read(node) === messages[node.dataset[key]]);
+                return matches('[data-i18n]', node => node.textContent, 'i18n') &&
+                    matches('[data-i18n-aria]', node => node.getAttribute('aria-label'), 'i18nAria') &&
+                    matches('[data-i18n-alt]', node => node.alt, 'i18nAlt') &&
+                    document.querySelector('meta[name="description"]').content === messages.description;
+            }''', messages), f'Incorrect translation: {language}/{width}'
+            expect(page.locator('#language-status span')).to_be_hidden()
+            guide = page.locator('[data-i18n="readGuide"]')
+            expected_guide = 'blob/main/README.zh-CN.md' if language.startswith('zh') else '#readme'
+            assert guide.get_attribute('href').endswith(expected_guide)
+            assert page.locator('.requirements bdi').evaluate('(el) => getComputedStyle(el).direction') == 'ltr'
             # Load even below-fold images to verify every shipped screenshot.
             page.locator('img').evaluate_all('(images) => images.forEach(image => image.loading = "eager")')
             page.wait_for_function('Array.from(document.images).every(image => image.complete && image.naturalWidth > 0)')
@@ -37,6 +52,11 @@ with sync_playwright() as p:
                 page.locator('summary').first.click()
                 assert page.locator('details').first.get_attribute('open') is not None
                 expect(page.locator('details p').first).to_be_visible()
+            if width == 320:
+                page.locator('[data-i18n="keysQuestion"]').press('Enter')
+                expect(page.locator('[data-i18n="keysAnswer"]')).to_be_visible()
+                page.locator('[data-i18n="keysQuestion"]').press('Space')
+                expect(page.locator('[data-i18n="keysAnswer"]')).to_be_hidden()
             if language in ['en', 'zh-Hans', 'ar'] and width != 320:
                 page.evaluate('window.scrollTo(0, 0)')
                 page.screenshot(path=str(output / f'{language}-{width}.png'), full_page=True)
@@ -60,20 +80,50 @@ with sync_playwright() as p:
     page.locator('#language').select_option('de')
     expect(page.locator('#language')).to_have_value('en')
     expect(page.locator('html')).to_have_attribute('lang', 'en')
-    expect(page.locator('#language-status')).not_to_be_empty()
+    expect(page.locator('#language-status span')).to_be_visible()
     page.unroute('**/locales/de.json')
+
+    # An incomplete translation must not leave a mixed-language page or a stale URL.
+    page.goto(base + '?lang=zh-Hans')
+    expect(page.locator('html')).to_have_attribute('lang', 'zh-Hans')
+    page.locator('.brand').click()
+    expect(page).to_have_url(base + '?lang=zh-Hans#top')
+    page.route('**/locales/it.json', lambda route: route.fulfill(json={'title': 'Incomplete', 'intro': 'Missing keys'}))
+    page.locator('#language').select_option('it')
+    expect(page.locator('#language')).to_have_value('zh-Hans')
+    zh = json.loads((root / 'docs/locales/zh-Hans.json').read_text())
+    expect(page.locator('#language-status span')).to_be_visible()
+    expect(page.locator('#language-status')).to_have_text(zh['languageError'])
+    expect(page.locator('.intro')).to_have_text(zh['intro'])
+    expect(page).to_have_title(zh['title'])
+    expect(page).to_have_url(base + '?lang=zh-Hans#top')
+    page.unroute('**/locales/it.json')
+    page.route('**/locales/en.json', lambda route: route.abort())
+    page.locator('#language').select_option('en')
+    expect(page.locator('html')).to_have_attribute('lang', 'en')
+    expect(page.locator('#language-status span')).to_be_hidden()
+    page.unroute('**/locales/en.json')
 
     page.emulate_media(reduced_motion='reduce')
     assert page.locator('.button').first.evaluate('(el) => getComputedStyle(el).transitionDuration') == '0s'
+    page.locator('.download').hover()
+    page.mouse.down()
+    assert page.locator('.download').evaluate('(el) => getComputedStyle(el).transform') == 'none'
+    page.mouse.move(0, 0)
+    page.mouse.up()
     page.emulate_media(reduced_motion='no-preference')
+    page.goto(base + '?lang=en')
     page.keyboard.press('Tab')
     expect(page.locator('html')).to_have_attribute('data-input', 'keyboard')
     assert page.locator('.button').first.evaluate('(el) => getComputedStyle(el).transitionDuration') == '0s'
-    assert page.locator(':focus-visible').count() > 0
+    expect(page.locator('.skip-link')).to_be_focused()
+    page.keyboard.press('Enter')
+    expect(page.locator('main')).to_be_focused()
 
-    for requested, expected in [('zh-HK','zh-Hant'), ('zh-SG','zh-Hans'), ('pt-PT','pt-BR'), ('fr-CA','fr')]:
+    for requested, expected in [('zh-HK','zh-Hant'), ('zh-SG','zh-Hans'), ('zh-Hans-HK','zh-Hans'),
+                                ('zh_Hant_CN','zh-Hant'), ('pt-PT','pt-BR'), ('fr-CA','fr')]:
         page.goto(base + '?lang=' + requested)
-        expect(page.locator('html')).to_have_attribute('lang', expected)
+        expect(page.locator('html')).to_have_attribute('data-locale-ready', expected)
     fallback = browser.new_context(locale='sv-SE', java_script_enabled=True)
     fallback.add_init_script('Object.defineProperty(window, "localStorage", { get() { throw new Error("Storage disabled"); } });')
     fallback_page = fallback.new_page(); fallback_page.goto(base + '?lang=unknown')
@@ -82,7 +132,8 @@ with sync_playwright() as p:
     no_js = browser.new_context(java_script_enabled=False)
     plain = no_js.new_page(); plain.goto(base)
     expect(plain.locator('h1')).to_contain_text('Every sound.')
-    expect(plain.locator('.download')).to_have_attribute('href', 'https://github.com/imboni/usb-volume/releases/download/v0.3.0/USBVolume-0.3.0-arm64.zip')
+    expect(plain.locator('#language')).to_be_hidden()
+    expect(plain.locator('.download')).to_have_attribute('href', f'https://github.com/imboni/usb-volume/releases/download/v{version}/USBVolume-{version}-arm64.zip')
     no_js.close()
     assert not errors, errors
     context.close(); browser.close()

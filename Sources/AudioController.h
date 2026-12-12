@@ -14,6 +14,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly, copy) NSArray<NSDictionary *> *applications;
 @property(nonatomic, readonly, copy) NSString *applicationSafetyError;
 - (void)refreshApplications;
+// A slider gesture changes the level and clears the app mute together.
+// A failed route update preserves both values.
 - (BOOL)setApplicationVolume:(float)volume forID:(NSString *)identifier error:(NSError **)error;
 - (BOOL)setApplicationMuted:(BOOL)muted forID:(NSString *)identifier error:(NSError **)error;
 - (void)resetApplicationVolumes;

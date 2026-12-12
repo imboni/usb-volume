@@ -28,6 +28,7 @@ static CGEventRef UVMediaKeyCallback(CGEventTapProxy proxy, CGEventType type,
     CFRunLoopSourceRef _source;
     NSString *_tapLocation;
     BOOL _hidCreationFailed;
+    BOOL _preferSession;
     NSString *_lastError;
     NSUInteger _ownedDownMask;
     uint64_t _deliveryGeneration;
@@ -101,6 +102,14 @@ static CGEventRef UVMediaKeyCallback(CGEventTapProxy proxy, CGEventType type,
     if (!enabled) _ownedDownMask = 0;
 }
 
+- (BOOL)retry {
+    // Key remappers can deliver events at the session stage, downstream
+    // from a valid but silent HID tap. Switch only at the user's request.
+    if (self.active) _preferSession = [_tapLocation isEqual:@"hid"];
+    [self stop];
+    return [self start];
+}
+
 - (BOOL)start {
     NSAssert(NSThread.isMainThread, @"Media-key control must run on the main thread.");
     if (self.needsPermission) {
@@ -109,45 +118,39 @@ static CGEventRef UVMediaKeyCallback(CGEventTapProxy proxy, CGEventType type,
         return NO;
     }
     if (self.active) { _lastError = @""; return YES; }
-    [self stop];
-    // HID precedes session taps such as MonitorControl's. Filtering still
-    // consumes only the three volume keys while our selected route is owned.
+    if (_tap || _source) [self stop];
     _hidCreationFailed = NO;
-    _tap = CGEventTapCreate(kCGHIDEventTap, kCGHeadInsertEventTap,
-                            kCGEventTapOptionDefault,
-                            CGEventMaskBit(NX_SYSDEFINED),
-                            UVMediaKeyCallback, (__bridge void *)self);
-    if (_tap) {
-        _tapLocation = @"hid";
-    } else {
-        // Some systems reject HID taps for ordinary users. Try the public
-        // session location once, with the same permission and media-only mask.
-        // An active session tap is retained; we never recreate it to race other apps.
-        _hidCreationFailed = YES;
-        _tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap,
-                                kCGEventTapOptionDefault,
-                                CGEventMaskBit(NX_SYSDEFINED),
-                                UVMediaKeyCallback, (__bridge void *)self);
-        if (_tap) _tapLocation = @"session";
+    for (int attempt = 0; attempt < 2; attempt++) {
+        BOOL session = attempt == 0 ? _preferSession : !_preferSession;
+        if ([self installTapAtLocation:session ? kCGSessionEventTap : kCGHIDEventTap]) {
+            _tapLocation = session ? @"session" : @"hid";
+            _lastError = @"";
+            return YES;
+        }
+        if (!session) _hidCreationFailed = YES;
+        [self stop];
     }
+    return NO;
+}
+
+- (BOOL)installTapAtLocation:(CGEventTapLocation)location {
+    _tap = CGEventTapCreate(location, kCGHeadInsertEventTap, kCGEventTapOptionDefault,
+                            CGEventMaskBit(NX_SYSDEFINED), UVMediaKeyCallback, (__bridge void *)self);
     if (!_tap) {
         _lastError = @"无法创建键盘音量控制。请确认辅助功能权限后重新打开应用；键盘控制当前未启用。";
         return NO;
     }
     _source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, _tap, 0);
     if (!_source) {
-        [self stop];
         _lastError = @"无法创建键盘音量控制，请重新打开应用。";
         return NO;
     }
     CFRunLoopAddSource(CFRunLoopGetMain(), _source, kCFRunLoopCommonModes);
     CGEventTapEnable(_tap, true);
     if (!self.active) {
-        [self stop];
         _lastError = @"键盘音量控制尚未就绪，请重新打开应用。";
         return NO;
     }
-    _lastError = @"";
     return YES;
 }
 
@@ -191,12 +194,12 @@ static CGEventRef UVMediaKeyCallback(CGEventTapProxy proxy, CGEventType type,
 - (void)recordUserDisabled { _userDisabled++; }
 
 - (CGEventRef)filterCGEvent:(CGEventRef)event type:(CGEventType)type {
-    if (type == kCGEventTapDisabledByTimeout) {
-        [self recoverFromTimeout];
-        return event;
-    }
-    if (type == kCGEventTapDisabledByUserInput) {
-        [self recordUserDisabled];
+    if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+        // No release is guaranteed across a gap in delivery.
+        _ownedDownMask = 0;
+        _deliveryGeneration++;
+        if (type == kCGEventTapDisabledByTimeout) [self recoverFromTimeout];
+        else [self recordUserDisabled];
         return event;
     }
     if (type != (CGEventType)NX_SYSDEFINED || !event) return event;

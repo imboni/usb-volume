@@ -8,7 +8,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, copy, nullable) dispatch_block_t keyboardPermissionRequested;
 - (instancetype)init;
 - (void)show;
-- (void)updateKeyboardActive:(BOOL)active needsPermission:(BOOL)needsPermission;
+- (void)updateKeyboardActive:(BOOL)active needsPermission:(BOOL)needsPermission
+                  routeOwned:(BOOL)routeOwned confirmed:(BOOL)confirmed;
 - (void)showAbout;
 @end
 

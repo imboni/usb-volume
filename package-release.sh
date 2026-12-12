@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Info.plist)"
-release_root="build/release-$version"
+release_root="${1:-build/release-$version}"
 if [[ "$(uname -m)" != arm64 ]]; then
   printf 'Release archives require an Apple Silicon build host.\n' >&2
   exit 1
@@ -13,6 +13,7 @@ bash build.sh "$release_root"
 app="$release_root/USB 音量.app"
 test "$(lipo -archs "$app/Contents/MacOS/USBVolume")" = arm64
 codesign --verify --strict "$app"
+python3 Tests/ReleaseResources.py --app "$app"
 mkdir -p "$release_root/artifacts"
 app_zip="USBVolume-$version-arm64.zip"
 extension_zip="USBVolume-BrowserExtension-$version.zip"

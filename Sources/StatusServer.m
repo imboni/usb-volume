@@ -8,8 +8,8 @@ static NSString *UVStatusServiceName(void) {
     return [NSString stringWithFormat:@"local.lee.USBVolume.status.%u", (unsigned int)getuid()];
 }
 
-static CFDataRef UVStatusRequest(CFMessagePortRef port, SInt32 messageID,
-                                 CFDataRef data, void *context) {
+static CFDataRef UVStatusCreateResponse(CFMessagePortRef port, SInt32 messageID,
+                                        CFDataRef data, void *context) {
     (void)port;
     (void)data;
     // No commands, payload interpretation, or side effects are supported.
@@ -40,7 +40,7 @@ static CFDataRef UVStatusRequest(CFMessagePortRef port, SInt32 messageID,
     Boolean unusedContext = false;
     _port = CFMessagePortCreateLocal(kCFAllocatorDefault,
                                      (__bridge CFStringRef)UVStatusServiceName(),
-                                     UVStatusRequest, &context, &unusedContext);
+                                     UVStatusCreateResponse, &context, &unusedContext);
     if (!_port) return NO;
     if (unusedContext) {
         // The name already belongs to another local object. Do not invalidate it.

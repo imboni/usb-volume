@@ -30,7 +30,10 @@ NSArray<NSDictionary<NSString *, NSString *> *> *UVAvailableLanguages(void) {
 }
 
 static NSArray<NSString *> *UVLanguageCodes(void) {
-    return [UVAvailableLanguages() valueForKey:@"code"];
+    static NSArray *codes;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ codes = [UVAvailableLanguages() valueForKey:@"code"]; });
+    return codes;
 }
 
 NSString *UVLanguageOverride(void) {
@@ -53,14 +56,21 @@ NSString *UVCurrentLanguage(void) {
 NSString *UVStringForLanguage(NSString *key, NSString *language) {
     // Main-bundle lookup remains explicit so a language change applies without
     // touching AppleLanguages, restarting the app, or interrupting its audio.
-    NSString *(^lookup)(NSString *) = ^NSString *(NSString *code) {
-        NSString *path = [NSBundle.mainBundle pathForResource:code ofType:@"lproj"];
-        NSBundle *bundle = path ? [NSBundle bundleWithPath:path] : nil;
-        return bundle ? [bundle localizedStringForKey:key value:@"__UV_MISSING__" table:@"Localizable"] : @"__UV_MISSING__";
-    };
-    NSString *value = lookup(language);
-    if ([value isEqualToString:@"__UV_MISSING__"]) value = lookup(@"en");
-    return [value isEqualToString:@"__UV_MISSING__"] ? key : value;
+    // Resolve bundle paths only once, even during continuous slider updates.
+    static NSDictionary<NSString *, NSBundle *> *bundles;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableDictionary *found = [NSMutableDictionary dictionary];
+        for (NSString *code in UVLanguageCodes()) {
+            NSString *path = [NSBundle.mainBundle pathForResource:code ofType:@"lproj"];
+            if (path) found[code] = [NSBundle bundleWithPath:path];
+        }
+        bundles = [found copy];
+    });
+    NSString *value = [bundles[language] localizedStringForKey:key value:@"__UV_MISSING__" table:@"Localizable"];
+    if (!value || [value isEqualToString:@"__UV_MISSING__"])
+        return [bundles[@"en"] localizedStringForKey:key value:key table:@"Localizable"] ?: key;
+    return value;
 }
 
 NSString *UVL(NSString *key) { return UVStringForLanguage(key, UVCurrentLanguage()); }

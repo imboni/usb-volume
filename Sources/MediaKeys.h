@@ -33,10 +33,12 @@ typedef NS_ENUM(NSInteger, UVMediaKey) {
  * key repeats keep calling handler but never call releaseHandler. */
 @property(nonatomic, copy, nullable) void (^releaseHandler)(UVMediaKey key);
 
-/* Idempotent. Tries HID first, then session once if HID creation is rejected.
- * Reports the actual location and enabled state; an existing active tap is
- * retained. Does not prompt for or change Accessibility permission. */
+/* Idempotent. Tries HID first by default, with a session fallback. Retains
+ * an active tap. Does not prompt for or change Accessibility permission. */
 - (BOOL)start;
+/* Explicit user retry. Try the other delivery point first, keeping just
+ * one active media-only tap. Does not change audio or system preferences. */
+- (BOOL)retry;
 - (void)stop;
 
 /* Call only in response to the user's explicit Enable Keyboard Control action.

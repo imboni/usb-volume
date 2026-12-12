@@ -3,7 +3,13 @@
 #define main UVApplicationMain
 #import "../Sources/main.m"
 #undef main
+#import <IOKit/hidsystem/IOLLEvent.h>
+#import <IOKit/hidsystem/ev_keymap.h>
 #include <assert.h>
+
+@interface UVMediaKeys (MediaIntegrationTests)
+- (CGEventRef)filterCGEvent:(CGEventRef)event type:(CGEventType)type;
+@end
 
 @interface UVTestAudio : UVAudioController
 @property(nonatomic) float level;
@@ -30,8 +36,50 @@
 }
 @end
 
+static BOOL Filter(UVMediaKeys *keys, uint16_t key, uint16_t state) {
+    NSEvent *event = [NSEvent otherEventWithType:NSEventTypeSystemDefined location:NSZeroPoint
+        modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:NX_SUBTYPE_AUX_CONTROL_BUTTONS
+        data1:(key << 16) | (state << 8) data2:0];
+    return [keys filterCGEvent:event.CGEvent type:(CGEventType)NX_SYSDEFINED] == NULL;
+}
+
+static void Drain(void) {
+    __block BOOL done = NO;
+    dispatch_async(dispatch_get_main_queue(), ^{ done = YES; });
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:2];
+    while (!done && deadline.timeIntervalSinceNow > 0) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
+    assert(done);
+}
+
+static void TestKeyToMaster(void) {
+    UVTestDelegate *app = [UVTestDelegate new];
+    UVTestAudio *audio = [UVTestAudio new];
+    app.audio = audio;
+    audio.ownsOutput = YES;
+    audio.volume = 0.5;
+    [app configureMediaKeys];
+    app.mediaKeyRouteOwned = YES;
+    app.mediaKeys.enabled = YES;
+    assert(Filter(app.mediaKeys, NX_KEYTYPE_SOUND_DOWN, NX_KEYDOWN));
+    assert(Filter(app.mediaKeys, NX_KEYTYPE_SOUND_DOWN, NX_KEYUP));
+    assert(!app.mediaKeyActionCount && !app.mediaKeyConfirmed);
+    Drain();
+    assert(audio.volume == 0.4375f && app.mediaKeyActionCount == 1);
+    assert(app.mediaKeyConfirmed && app.previews == 1);
+    assert(Filter(app.mediaKeys, NX_KEYTYPE_MUTE, NX_KEYDOWN));
+    assert(Filter(app.mediaKeys, NX_KEYTYPE_MUTE, NX_KEYUP));
+    Drain();
+    assert(audio.muted && app.mediaKeyActionCount == 2 && app.previews == 1);
+    assert(Filter(app.mediaKeys, NX_KEYTYPE_SOUND_UP, NX_KEYDOWN));
+    [app stopKeyboardControl];
+    Drain();
+    assert(audio.muted && audio.volume == 0.4375f && app.mediaKeyActionCount == 2);
+    assert(!app.mediaKeyConfirmed && !Filter(app.mediaKeys, NX_KEYTYPE_SOUND_UP, NX_KEYDOWN));
+}
+
 int main(void) {
     @autoreleasepool {
+        TestKeyToMaster();
         UVTestDelegate *app = [UVTestDelegate new];
         UVTestAudio *audio = [UVTestAudio new];
         app.audio = audio; audio.ownsOutput = YES; audio.volume = 0.5f;

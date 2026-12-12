@@ -59,6 +59,7 @@
     }
     NSMutableDictionary *row = [next[index] mutableCopy];
     row[key] = value;
+    if ([key isEqual:@"volume"]) row[@"muted"] = @NO;
     next[index] = row;
     self.snapshot = next;
     return YES;
@@ -95,7 +96,7 @@
     [self setValue:@NO forKey:@"showsLoginDetail"];
     [[self valueForKey:@"loginStatusLabel"] setHidden:YES];
     [[self valueForKey:@"loginSettingsButton"] setHidden:YES];
-    [self updateKeyboardActive:NO needsPermission:YES];
+    [self updateKeyboardActive:NO needsPermission:YES routeOwned:NO confirmed:NO];
 }
 @end
 
@@ -201,6 +202,8 @@ static void TestFailureAndGesture(UVMixerTestDelegate *app, UVMixerTestAudio *au
     [music.slider setUserValue:45];
     assert(music.slider.changedDuringGesture && music.slider.gestureEnded);
     assert(!app.applicationActionError.length);
+    assert(music.muteButton.state == NSControlStateValueOff);
+    assert([music.valueLabel.stringValue isEqual:UVPercentString(0.45)]);
     NSRect originalFrame = music.frame;
     NSSize originalSize = app.panel.contentView.bounds.size;
     // Remove the other app and insert one above the row being dragged.
@@ -346,6 +349,14 @@ static void TestScrollAndRouteOwnership(UVMixerTestDelegate *app, UVMixerTestAud
     assert(spy.wheelEventCount == 3);
 
     audio.testOwnership = NO; // Health monitoring has not stopped the route yet.
+    // Events can already be queued while the UI still looks enabled.
+    NSUInteger staleResets = audio.resetCount;
+    [app resetApplications:nil];
+    [app toggleMute:nil];
+    [app applicationMuteChanged:music.muteButton];
+    [app applicationVolumeChanged:music.slider];
+    assert(audio.resetCount == staleResets && !audio.muted);
+    assert(![FindRow(audio, music.applicationID)[@"muted"] boolValue]);
     [app updateUI];
     assert(audio.running && !audio.ownsDefaultOutput);
     assert(!app.volumeSlider.enabled && !app.muteButton.enabled && !app.resetApplicationsButton.enabled);
@@ -455,6 +466,13 @@ static void TestErrorLifecycle(UVMixerTestDelegate *app, UVMixerTestAudio *audio
     app.applicationActionError = @"Less important application error";
     [app updateUI];
     assert([app.mixerHintLabel.stringValue isEqual:audio.testSafetyError]);
+    float savedVolume = audio.volume;
+    [app.volumeSlider setUserValue:71];
+    assert(audio.muted && audio.testSafetyError.length);
+    [app mediaKeyPressed:UVMediaKeyDown fine:NO];
+    [app mediaKeyReleased:UVMediaKeyDown];
+    assert(audio.muted && audio.testSafetyError.length);
+    audio.volume = savedVolume;
     [app.resetApplicationsButton performClick:nil];
     assert(audio.muted && !app.mixerHintLabel.hidden && audio.testSafetyError.length);
     audio.snapshot = SnapshotWithChanges(audio, @"com.apple.Music", @{@"muted":@YES});
@@ -483,7 +501,7 @@ static void TestResetAndLayout(UVMixerTestDelegate *app, UVMixerTestAudio *audio
     AssertNear(app.panel.contentView.bounds.size.width, 300);
     AssertNear(app.applicationsScroll.frame.size.width, 276);
     assert(NSMaxY(app.browserVolumeButton.frame) < app.panel.contentView.bounds.size.height);
-    assert(app.applicationsLabel.hidden);
+    assert([app.applicationsScroll.accessibilityLabel isEqual:UVL(@"应用音量")]);
 
     audio.muted = YES;
     [app.resetApplicationsButton performClick:nil];
@@ -493,15 +511,15 @@ static void TestResetAndLayout(UVMixerTestDelegate *app, UVMixerTestAudio *audio
         AssertNear([row[@"volume"] doubleValue], 1);
         assert(![row[@"muted"] boolValue]);
     }
-    // Stopping master control disables every app control; existing values remain.
+    // Paused playback hides stale sources without changing their saved values.
     audio.testRunning = NO;
     [app updateUI];
     assert(!app.volumeSlider.enabled && !app.muteButton.enabled);
     assert(!app.resetApplicationsButton.enabled && !app.errorLabel.hidden);
-    for (UVApplicationRow *row in app.applicationRows.allValues) {
-        assert(!row.slider.enabled && !row.muteButton.enabled);
-        assert([row.stateLabel.stringValue isEqual:UVL(@"启用音量控制后可调节")]);
-    }
+    assert(!app.applicationRows.count && app.applicationsScroll.hidden);
+    assert(audio.applications.count == 9);
+    AssertNear(app.panel.contentView.bounds.size.height, 130);
+    assert(app.masterDivider.hidden && !app.footerDivider.hidden);
     audio.snapshot = @[];
     [app updateUI];
     assert(app.applicationRows.count == 0 && app.emptyApplicationsLabel.hidden);
@@ -549,16 +567,14 @@ static void TestProductLayout(UVMixerTestDelegate *app) {
     AssertNear(app.panel.contentView.bounds.size.width, 300);
     AssertNear(app.applicationsScroll.frame.size.width, 276);
     assert(app.applicationsScroll.frame.size.height <= 240);
-    AssertDisjointViews(@[app.deviceLabel, app.settingsButton, app.masterLabel, app.masterValueLabel,
-                          app.masterHintLabel, app.volumeSlider, app.muteButton]);
-    AssertDisjointViews(@[app.applicationsLabel, app.resetApplicationsButton]);
-    AssertDisjointViews(@[app.browserVolumeButton, app.resetApplicationsButton, app.settingsButton,
-                          app.browserDetailLabel, app.mixerHintLabel]);
-    assert(app.deviceLabel.hidden && app.masterHintLabel.hidden && app.browserDetailLabel.hidden);
-    assert(app.applicationsLabel.hidden);
+    AssertDisjointViews(@[app.masterLabel, app.masterValueLabel, app.volumeSlider, app.muteButton,
+                          app.masterDivider, app.errorLabel, app.retryButton, app.applicationsScroll,
+                          app.browserVolumeButton, app.resetApplicationsButton, app.settingsButton,
+                          app.footerDivider, app.mixerHintLabel]);
+    assert([app.masterLabel.toolTip isEqual:@"UI test speakers"]);
+    assert([app.applicationsScroll.accessibilityLabel isEqual:UVL(@"应用音量")]);
     assert(!app.browserVolumeButton.title.length && app.browserVolumeButton.image);
-    for (NSTextField *label in @[app.deviceLabel, app.masterLabel, app.masterValueLabel, app.masterHintLabel,
-         app.applicationsLabel, app.browserDetailLabel, app.emptyApplicationsLabel, app.mixerHintLabel])
+    for (NSTextField *label in @[app.masterLabel, app.masterValueLabel, app.emptyApplicationsLabel, app.mixerHintLabel])
         AssertLabelFits(label);
     for (UVApplicationRow *row in app.applicationRows.allValues) {
         AssertDisjointViews(@[row.icon, row.nameLabel, row.valueLabel, row.stateLabel, row.slider, row.muteButton]);
@@ -649,13 +665,19 @@ static void TestProductStates(UVMixerTestDelegate *app, UVMixerTestAudio *audio)
             AssertNear(app.applicationsScroll.frame.size.height, 240);
         } else if ([scenario isEqual:@"stopped"]) {
             assert(!app.volumeSlider.enabled && !app.errorLabel.hidden);
+            assert(!app.applicationRows.count && app.applicationsScroll.hidden);
+            assert(!app.retryButton.hidden && app.retryButton.enabled);
+            assert([app.retryButton.title isEqual:UVL(@"启用")]);
+            assert([app.errorLabel.stringValue isEqual:@"UI test speakers"]);
+            assert([app.retryButton.accessibilityHelp containsString:@"UI test speakers"]);
+            AssertDisjointViews(@[app.retryButton, app.errorLabel, app.volumeSlider]);
         } else if ([scenario isEqual:@"error"]) {
             assert(!app.mixerHintLabel.hidden && app.mixerHintLabel.stringValue.length);
             UVApplicationRow *failed = app.applicationRows[@"com.apple.Music"];
             assert(failed.stateLabel.stringValue.length && !failed.stateLabel.hidden);
             AssertNear(failed.frame.size.height, 64);
         } else if ([scenario isEqual:@"muted"]) {
-            assert(app.masterHintLabel.hidden);
+            assert([app.volumeSlider.accessibilityHelp isEqual:UVL(@"总音量已静音")]);
             assert([app.muteButton.accessibilityLabel isEqual:UVL(@"取消静音")]);
             assert(audio.muted && [FindRow(audio, @"com.apple.Music")[@"muted"] boolValue]);
             [app.muteButton performClick:nil];
@@ -713,6 +735,18 @@ static void TestRuntimeLanguageAndLongNames(UVMixerTestDelegate *app, UVMixerTes
 static void TestSettingsLocalizedLayout(void) {
     UVMixerTestSettings *settings = [UVMixerTestSettings new];
     NSView *content = settings.window.contentView;
+    NSButton *retry = [settings valueForKey:@"keyboardPermissionButton"];
+    NSTextField *status = [settings valueForKey:@"keyboardStatusLabel"];
+    assert([retry.title isEqual:UVL(@"授权…")] && !retry.hidden);
+    [settings updateKeyboardActive:NO needsPermission:NO routeOwned:NO confirmed:NO];
+    assert(retry.hidden && [status.stringValue isEqual:UVL(@"启用音量控制后可调节")]);
+    [settings updateKeyboardActive:YES needsPermission:NO routeOwned:YES confirmed:YES];
+    assert(!retry.hidden && [status.stringValue isEqual:UVL(@"已收到音量键")]);
+    [settings updateKeyboardActive:YES needsPermission:YES routeOwned:YES confirmed:YES];
+    assert([status.stringValue isEqual:UVL(@"需要系统授权")]);
+    [settings updateKeyboardActive:YES needsPermission:NO routeOwned:YES confirmed:NO];
+    assert(!retry.hidden && [retry.title isEqual:UVL(@"重试")]);
+    assert([status.stringValue isEqual:UVL(@"按音量键测试")]);
     for (NSNumber *detail in @[@NO, @YES]) {
         [settings setValue:detail forKey:@"showsLoginDetail"];
         NSTextField *loginStatus = [settings valueForKey:@"loginStatusLabel"];
@@ -873,7 +907,7 @@ static void TestPanelAnimationCancellation(UVMixerTestDelegate *app, UVMixerTest
     }
     audio.snapshot = newSnapshot;
     [app updateUI];
-    [app updateApplicationRowsAtY:76];
+    [app updateApplicationRowsAtY:76 ownsOutput:YES];
     assert(NSEqualRects(app.panel.frame, closingFrame));
     assert(app.applicationRows.count == originalRows.count);
     for (NSString *identifier in originalRows) {

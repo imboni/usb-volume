@@ -17,7 +17,7 @@ Chrome / Edge 116+ 的配套扩展，按**标签页**分别调节音量、静音
 - 支持 Chrome / Edge 的普通 HTTP/HTTPS 标签页，包括使用 Web Audio 的网页。每个标签页需手动启用一次；同一网站的两个标签页也能分别设置。
 - 不支持 Safari / Firefox、浏览器内部页面、扩展商店等禁止捕获的页面、无痕窗口；受保护媒体可能限制捕获。失败时会显示错误并清理音频捕获。
 - 浏览器音频被重新输出到其默认输出设备。若网页自行选择了其他音频输出设备，启用后可能改变输出路由。
-- 不需要麦克风、摄像头、站点内容脚本或服务器。扩展仅在内存处理音频，不录音、不保存音频、不上传。`tabs` 权限用于显示已控制标签页标题，`storage.session` 只保存本次浏览器会话的控制状态；不会记录历史浏览数据。
+- 不需要麦克风、摄像头、站点内容脚本或服务器。扩展仅在内存处理音频，不录音、不保存音频、不上传。`tabs` 权限用于显示已控制标签页的标题和域名。`storage.session` 仅保存本次会话的标签页编号、音量、静音状态和状态版本号，不写入标题或网址。
 - 使用浏览器标签页音频捕获和隐藏音频页面，服务工作线程暂停后音量控制仍保持。标签页音量设置与浏览器生命周期一致，不跨重启保存。
 
 ## 界面语言
@@ -48,7 +48,7 @@ node --test BrowserExtension/tests/*.test.js
 python3 -m http.server 8765 --bind 127.0.0.1
 ```
 
-打开 `http://127.0.0.1:8765/BrowserExtension/tests/preview.html`。参数 `scenario` 支持 `multiple`、`empty`、`error`、`restricted`、`disconnected`、`many`、`long`；`lang` 支持全部 14 种语言及地区变体，例如 `zh-Hans`、`zh-TW`、`en-US`、`ar`。`error` 场景点击主按钮显示可恢复错误；深浅色跟随系统。
+打开 `http://127.0.0.1:8765/BrowserExtension/tests/preview.html`。参数 `scenario` 支持 `multiple`、`empty`、`initializing`、`error`、`restricted`、`disconnected`、`many`、`long`。`lang` 支持全部 14 种语言及地区变体，例如 `zh-Hans`、`zh-TW`、`en-US`、`ar`。`initializing` 场景等待测试调用 `window.__fixture.finishInitialState()`。`error` 场景点击主按钮显示可恢复错误。深浅色跟随系统。
 
 安装 Python Playwright 并已有 Google Chrome 时，可在另一个终端执行：
 

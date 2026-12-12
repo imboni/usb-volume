@@ -20,7 +20,11 @@ mkdir -p "$build_root/USB 音量.app/Contents/Resources/BrowserExtension"
 for resource in BrowserExtension/*.js BrowserExtension/*.html BrowserExtension/*.css BrowserExtension/manifest.json BrowserExtension/README.md; do
   cp "$resource" "$build_root/USB 音量.app/Contents/Resources/BrowserExtension/"
 done
-cp -R BrowserExtension/_locales "$build_root/USB 音量.app/Contents/Resources/BrowserExtension/"
+for messages in BrowserExtension/_locales/*/messages.json; do
+  destination="$build_root/USB 音量.app/Contents/Resources/$messages"
+  mkdir -p "$(dirname "$destination")"
+  cp "$messages" "$destination"
+done
 cp LICENSE "$build_root/USB 音量.app/Contents/Resources/BrowserExtension/LICENSE"
 cp LICENSE "$build_root/USB 音量.app/Contents/Resources/LICENSE"
 codesign --force --sign - --identifier local.lee.USBVolume "$build_root/USB 音量.app"
