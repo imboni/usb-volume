@@ -34,6 +34,10 @@ void VDSetGain(VDState *state, float linearGain);
  * ramp and render silence. Only an explicit later VDSetGain can restore sound. */
 void VDMuteImmediately(VDState *state);
 
+/* Shared by the software mixer and system-volume playback. Generate mono
+ * samples off the audio thread; return the required count for a null buffer. */
+uint32_t VDGenerateFeedback(double sampleRate, float *samples, uint32_t capacity);
+
 /* Request a gentle 80 ms confirmation tone, mixed into both output channels
  * before the current volume gain. Safe on any thread. Pending requests coalesce;
  * an active tone finishes before a pending tone begins. Muting cancels feedback

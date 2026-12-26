@@ -81,7 +81,7 @@
     "message": "変更を適用できません。再試行してください。"
   },
   "extensionName": {
-    "message": "USB Volume · タブの音量"
+    "message": "Volo · タブの音量"
   },
   "extensionDescription": {
     "message": "タブごとに音量とミュートを調整。音声は端末内でのみ処理され、録音もアップロードもされません。"

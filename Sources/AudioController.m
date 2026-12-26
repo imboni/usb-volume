@@ -1,4 +1,5 @@
 #import "AudioController.h"
+#import "SystemVolume.h"
 #import "Localization.h"
 #import "VolumeDSP.h"
 #import <CoreAudio/CoreAudio.h>
@@ -9,6 +10,7 @@
 #import <os/log.h>
 #import <AppKit/AppKit.h>
 #import <libproc.h>
+#import <libkern/OSByteOrder.h>
 
 static AudioObjectPropertyAddress Address(AudioObjectPropertySelector selector,
                                          AudioObjectPropertyScope scope) {
@@ -72,6 +74,21 @@ static UInt32 Channels(AudioObjectID device, AudioObjectPropertyScope scope) {
         size > data.length) return UINT32_MAX;
     return ChannelCount(data.bytes, size);
 }
+static BOOL HeadphoneOutput(AudioDeviceID device) {
+    for (NSNumber *stream in Objects(device, kAudioDevicePropertyStreams, kAudioDevicePropertyScopeOutput)) {
+        UInt32 terminal = 0;
+        if (Read(stream.unsignedIntValue, kAudioStreamPropertyTerminalType, kAudioObjectPropertyScopeGlobal,
+                 sizeof(terminal), &terminal) == noErr && terminal == kAudioStreamTerminalTypeHeadphones) return YES;
+    }
+    return NO;
+}
+static BOOL MixerSampleRate(double rate) {
+    return isfinite(rate) && rate >= 8000 && rate <= 192000;
+}
+static BOOL PlaybackOnlyStereo(AudioDeviceID device) {
+    return Channels(device, kAudioDevicePropertyScopeOutput) == 2 &&
+           Channels(device, kAudioDevicePropertyScopeInput) == 0;
+}
 static AudioObjectID DefaultDevice(AudioObjectPropertySelector selector) {
     AudioObjectID device = kAudioObjectUnknown;
     if (Read(kAudioObjectSystemObject, selector, kAudioObjectPropertyScopeGlobal, sizeof(device), &device) != noErr)
@@ -119,6 +136,8 @@ static OSStatus Render(AudioObjectID device, const AudioTimeStamp *now,
 }
 
 static NSString *const UVApplicationPreferences = @"USBVolume.applications";
+static NSString *const UVBluetoothApplicationPreferences = @"USBVolume.bluetoothApplications";
+static NSString *const UVLocalApplicationPreferences = @"USBVolume.localApplications";
 
 static float ApplicationLevel(id value) {
     if (![value isKindOfClass:NSNumber.class]) return 1;
@@ -189,7 +208,11 @@ static NSDictionary *ApplicationIdentity(pid_t pid, NSString *processBundleID) {
     description.muteBehavior = CATapUnmuted;
     _tapDescription = description;
     status = AudioHardwareCreateProcessTap(description, &_tap);
-    if (status != noErr) goto fail;
+    if (status != noErr) {
+        if (error) *error = Failure(@"无法读取系统音频。请在系统设置 → 隐私与安全性 → 屏幕与系统音频录制中允许「USB 音量」，然后重试。", status);
+        [self stop];
+        return NO;
+    }
     {
         AudioStreamBasicDescription format = {0};
         status = Read(_tap, kAudioTapPropertyFormat, kAudioObjectPropertyScopeGlobal, sizeof(format), &format);
@@ -253,6 +276,36 @@ fail:
 - (void)dealloc { [self stop]; }
 @end
 
+// NSSound takes uncompressed AIFF in memory. Encode the same waveform used by
+// the tap once, at 48 kHz, without reading a file or opening an input stream.
+static NSData *FeedbackAIFF(void) {
+    static NSData *data;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const uint8_t header[] = {
+            'F','O','R','M', 0,0,0,0, 'A','I','F','F',
+            'C','O','M','M', 0,0,0,18, 0,1, 0,0,0,0, 0,16,
+            0x40,0x0e,0xbb,0x80,0,0,0,0,0,0, // 48000 as extended precision
+            'S','S','N','D', 0,0,0,0, 0,0,0,0, 0,0,0,0
+        };
+        uint32_t frames = VDGenerateFeedback(48000, NULL, 0);
+        NSMutableData *pcm = [NSMutableData dataWithLength:frames * sizeof(float)];
+        float *samples = pcm.mutableBytes;
+        if (!VDGenerateFeedback(48000, samples, frames)) return;
+        uint32_t bytes = frames * sizeof(int16_t);
+        NSMutableData *file = [NSMutableData dataWithBytes:header length:sizeof(header)];
+        [file increaseLengthBy:bytes];
+        uint8_t *out = file.mutableBytes;
+        OSWriteBigInt32(out, 4, (uint32_t)file.length - 8);
+        OSWriteBigInt32(out, 22, frames);
+        OSWriteBigInt32(out, 42, bytes + 8);
+        for (uint32_t i = 0; i < frames; i++)
+            OSWriteBigInt16(out, sizeof(header) + 2*i, (int16_t)lrintf(samples[i] * INT16_MAX));
+        data = file;
+    });
+    return data;
+}
+
 @interface UVAudioController ()
 - (NSArray<NSDictionary *> *)discoverApplications;
 - (NSUserDefaults *)applicationDefaults;
@@ -267,6 +320,9 @@ fail:
     AudioObjectID _aggregate;
     AudioDeviceIOProcID _io;
     VDState *_dsp;
+    NSSound *_feedbackSound;
+    NSString *_feedbackApplication;
+    NSUInteger _nativeFeedbackCount;
     AudioObjectID _previousOutput;
     AudioObjectID _previousSystemOutput;
     NSString *_previousOutputUID;
@@ -279,6 +335,13 @@ fail:
     BOOL _attemptedIO;
     BOOL _startedIO;
     BOOL _running;
+    BOOL _usesSystemVolume;
+    BOOL _bluetoothOutput;
+    NSString *_nativeDevicePreferences;
+    BOOL _systemReadFailed;
+    float _softwareVolume;
+    BOOL _softwareMuted;
+    NSString *_softwareSafetyError;
     float _volume;
     BOOL _muted;
     NSString *_deviceName;
@@ -299,12 +362,14 @@ fail:
     NSTimeInterval _routingRetryDeadline;
     NSUInteger _routingFailures;
     NSString *_applicationSafetyError;
+    NSString *_pendingLocalSilence;
 }
 @synthesize running = _running, volume = _volume, muted = _muted;
+@synthesize usesSystemVolume = _usesSystemVolume;
 @synthesize deviceName = _deviceName;
 
 - (NSString *)lastErrorKey { return _lastError; }
-- (void)clearError { _lastError = @""; _lastErrorStatus = noErr; }
+- (void)clearError { _lastError = @""; _lastErrorStatus = noErr; _systemReadFailed = NO; }
 - (NSString *)lastError {
     if (!_lastError.length) return @"";
     return _lastErrorStatus == noErr ? UVL(_lastError) : [NSString stringWithFormat:UVL(@"%@（错误 %d）"), UVL(_lastError), (int)_lastErrorStatus];
@@ -319,17 +384,32 @@ fail:
         _applicationRoutes = [NSMutableDictionary dictionary];
         _applicationErrors = [NSMutableDictionary dictionary];
         _applicationRetries = [NSMutableDictionary dictionary];
-        _applicationSettings = [NSMutableDictionary dictionary];
-        NSDictionary *saved = [[self applicationDefaults] dictionaryForKey:UVApplicationPreferences];
-        for (NSString *identifier in saved) {
-            NSDictionary *setting = saved[identifier];
-            if (![identifier isKindOfClass:NSString.class] || !identifier.length ||
-                [identifier hasPrefix:@"pid:"] || ![setting isKindOfClass:NSDictionary.class]) continue;
-            _applicationSettings[identifier] = @{@"volume":@(ApplicationLevel(setting[@"volume"])),
-                @"muted":@([setting[@"muted"] isKindOfClass:NSNumber.class] && [setting[@"muted"] boolValue])};
-        }
+        [self loadApplicationSettings];
     }
     return self;
+}
+- (NSString *)applicationPreferenceKey {
+    if (_nativeDevicePreferences) return _nativeDevicePreferences;
+    if (_bluetoothOutput) return UVBluetoothApplicationPreferences;
+    return _usesSystemVolume ? UVLocalApplicationPreferences : UVApplicationPreferences;
+}
+- (UVAudioController *)replacementController {
+    UVAudioController *controller = [UVAudioController new];
+    controller->_volume = _usesSystemVolume ? _softwareVolume : _volume;
+    controller->_muted = _usesSystemVolume ? _softwareMuted : _muted;
+    controller->_applicationSafetyError = _usesSystemVolume ? _softwareSafetyError : _applicationSafetyError;
+    return controller;
+}
+- (void)loadApplicationSettings {
+    _applicationSettings = [NSMutableDictionary dictionary];
+    NSDictionary *saved = [[self applicationDefaults] dictionaryForKey:self.applicationPreferenceKey];
+    for (NSString *identifier in saved) {
+        NSDictionary *setting = saved[identifier];
+        if (![identifier isKindOfClass:NSString.class] || !identifier.length ||
+            [identifier hasPrefix:@"pid:"] || ![setting isKindOfClass:NSDictionary.class]) continue;
+        _applicationSettings[identifier] = @{@"volume":@(ApplicationLevel(setting[@"volume"])),
+            @"muted":@([setting[@"muted"] isKindOfClass:NSNumber.class] && [setting[@"muted"] boolValue])};
+    }
 }
 - (NSArray<NSDictionary *> *)devices {
     NSArray *current = [self discoverDevices];
@@ -343,10 +423,11 @@ fail:
                                       kAudioObjectPropertyScopeGlobal);
     if (!ids) return nil;
     NSMutableArray *devices = [NSMutableArray array];
+    AudioDeviceID currentOutput = DefaultDevice(kAudioHardwarePropertyDefaultOutputDevice);
     for (NSNumber *number in ids) {
         AudioObjectID device = number.unsignedIntValue;
         BOOL current = _running && device == _device;
-        // This deliberately small app supports stereo playback-only hardware; no microphone capture.
+        // Never open a microphone stream, including on a headset in call mode.
         if (!Alive(device)) {
             if (current) return nil; // checkHealth verifies connection and format independently
             continue;
@@ -354,7 +435,7 @@ fail:
         UInt32 output = Channels(device, kAudioDevicePropertyScopeOutput);
         UInt32 input = output == 2 ? Channels(device, kAudioDevicePropertyScopeInput) : 0;
         if (current && (output == UINT32_MAX || input == UINT32_MAX)) return nil;
-        if (output != 2 || input != 0) continue;
+        if (!output || output == UINT32_MAX || input == UINT32_MAX) continue;
         NSString *name = StringProperty(device, kAudioObjectPropertyName);
         NSString *uid = StringProperty(device, kAudioDevicePropertyDeviceUID);
         NSString *manufacturer = StringProperty(device, kAudioObjectPropertyManufacturer);
@@ -366,8 +447,31 @@ fail:
         }
         if ([manufacturer localizedCaseInsensitiveContainsString:@"Bitgapp"] ||
             [name localizedCaseInsensitiveContainsString:@"eqMac"] ||
-            transport == kAudioDeviceTransportTypeAggregate || transport == kAudioDeviceTransportTypeVirtual) continue;
-        [devices addObject:@{@"id":number, @"uid":uid, @"name":name,
+            transport == kAudioDeviceTransportTypeAggregate || transport == kAudioDeviceTransportTypeAutoAggregate ||
+            transport == kAudioDeviceTransportTypeVirtual) continue;
+        BOOL bluetooth = transport == kAudioDeviceTransportTypeBluetooth ||
+                         transport == kAudioDeviceTransportTypeBluetoothLE;
+        BOOL display = transport == kAudioDeviceTransportTypeHDMI || transport == kAudioDeviceTransportTypeDisplayPort;
+        BOOL airPlay = transport == kAudioDeviceTransportTypeAirPlay;
+        BOOL native = UVHasSystemVolumeControls(device);
+        if (current && _usesSystemVolume && !native) return nil;
+        double rate = 0;
+        if (Read(device, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal,
+                 sizeof(rate), &rate) != noErr || !isfinite(rate) || rate <= 0) {
+            if (current) return nil;
+            continue;
+        }
+        // Never build a playback aggregate around a microphone, a surround
+        // layout or PCM outside the DSP range. These can still expose a
+        // system master. AirPlay retains its own buffering and timing.
+        BOOL masterOnly = output != 2 || input != 0 || !MixerSampleRate(rate) || airPlay;
+        if (masterOnly && !native) continue;
+        [devices addObject:@{@"id":number, @"uid":uid, @"name":name.length ? name : uid,
+                            @"isBluetooth":@(bluetooth), @"supportsSystemVolume":@(native),
+                            @"masterOnly":@(masterOnly), @"sampleRate":@(rate), @"outputChannels":@(output),
+                            @"isHeadphones":@(HeadphoneOutput(device)), @"isDisplay":@(display), @"isAirPlay":@(airPlay),
+                            @"isDefault":@(device == currentOutput),
+                            @"isBuiltIn":@(transport == kAudioDeviceTransportTypeBuiltIn),
                             @"isUSB":@(transport == kAudioDeviceTransportTypeUSB)}];
     }
     return devices;
@@ -382,6 +486,11 @@ fail:
     };
     AudioObjectPropertyAddress address = Address(kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal);
     if (AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &address, dispatch_get_main_queue(), listener) != noErr) return NO;
+    AudioObjectPropertyAddress output = Address(kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal);
+    if (AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &output, dispatch_get_main_queue(), listener) != noErr) {
+        AudioObjectRemovePropertyListenerBlock(kAudioObjectSystemObject, &address, dispatch_get_main_queue(), listener);
+        return NO;
+    }
     _deviceListener = listener;
     return YES;
 }
@@ -389,9 +498,41 @@ fail:
     if (!_deviceListener) return;
     AudioObjectPropertyAddress address = Address(kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal);
     AudioObjectRemovePropertyListenerBlock(kAudioObjectSystemObject, &address, dispatch_get_main_queue(), _deviceListener);
+    AudioObjectPropertyAddress output = Address(kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal);
+    AudioObjectRemovePropertyListenerBlock(kAudioObjectSystemObject, &output, dispatch_get_main_queue(), _deviceListener);
     _deviceListener = nil;
 }
+- (BOOL)refreshSystemVolume {
+    if (!_usesSystemVolume || !self.ownsDefaultOutput) return NO;
+    float volume;
+    BOOL muted;
+    if (!UVReadSystemVolume(_device, &volume, &muted)) {
+        if (_lastError.length) return NO;
+        _systemReadFailed = YES;
+        _lastError = @"无法更新系统音量，请重试。";
+        return YES;
+    }
+    if (volume == _volume && muted == _muted && !_systemReadFailed) return NO;
+    _volume = volume;
+    _muted = muted;
+    if (_muted || _volume <= 0) [_feedbackSound stop];
+    [self clearError];
+    if (!muted && _applicationSafetyError.length)
+        [self enforceApplicationMuteSafetyWithRoutes:_applicationRoutes];
+    return YES;
+}
 - (void)setVolume:(float)volume {
+    if (_usesSystemVolume) {
+        if (!self.ownsDefaultOutput || !UVWriteSystemVolume(_device, volume)) {
+            _systemReadFailed = NO;
+            _lastError = @"无法更新系统音量，请重试。";
+            return;
+        }
+        [self clearError];
+        _volume = volume;
+        if (_volume <= 0) [_feedbackSound stop];
+        return;
+    }
     _volume = isfinite(volume) ? fmaxf(0, fminf(1, volume)) : 0;
     if (_dsp) VDSetGain(_dsp, _muted ? 0 : _volume * _volume);
     [self updateApplicationGains];
@@ -401,7 +542,16 @@ fail:
     // Recheck before enabling any DSP. A volume action must not open a
     // one-second gap in the safety mute while a broken route is retrying.
     if (!muted && _running && ![self enforceApplicationMuteSafetyWithRoutes:_applicationRoutes]) return;
+    if (_usesSystemVolume) {
+        if (!self.ownsDefaultOutput || !UVWriteSystemMute(_device, muted)) {
+            _systemReadFailed = NO;
+            _lastError = @"无法更新系统音量，请重试。";
+            return;
+        }
+        [self clearError];
+    }
     _muted = muted;
+    if (muted) [_feedbackSound stop];
     if (!muted) _applicationSafetyError = nil;
     if (_dsp) VDSetGain(_dsp, _muted ? 0 : _volume * _volume);
     [self updateApplicationGains];
@@ -490,13 +640,20 @@ fail:
 - (float)gainForApplication:(NSString *)identifier {
     NSDictionary *setting = _applicationSettings[identifier];
     float level = ApplicationLevel(setting[@"volume"]);
-    return _muted || [setting[@"muted"] boolValue] ? 0 : _volume * _volume * level * level;
+    if ([setting[@"muted"] boolValue]) return 0;
+    // The system already applies master volume and mute after app playback.
+    if (_usesSystemVolume) return _applicationSafetyError.length ? 0 : level * level;
+    return _muted ? 0 : _volume * _volume * level * level;
 }
 - (void)updateApplicationGains {
     for (NSString *identifier in _applicationRoutes)
         [_applicationRoutes[identifier] setGain:[self gainForApplication:identifier]];
 }
 - (UVApplicationRoute *)prepareApplicationRoute:(NSArray<NSNumber *> *)processes error:(NSError **)error {
+    if (!self.ownsDefaultOutput || !PlaybackOnlyStereo(_device)) {
+        if (error) *error = Failure(@"音箱的音频格式已改变，请重新启用。", noErr);
+        return nil;
+    }
     UVApplicationRoute *route = [UVApplicationRoute new];
     return [route prepareForProcesses:processes deviceUID:_selectedUID sampleRate:_sampleRate error:error] ? route : nil;
 }
@@ -528,21 +685,36 @@ fail:
 // A later successful repair deliberately leaves the master muted until the user
 // explicitly unmutes it. Passing proposed routes checks before any handover.
 - (BOOL)enforceApplicationMuteSafetyWithRoutes:(NSDictionary<NSString *, UVApplicationRoute *> *)routes {
-    BOOL mustMute = NO;
-    NSString *message = @"应用静音暂时失效，已静音总音量。请重试后手动取消总静音。";
+    NSMutableArray<NSString *> *unprotected = nil;
     for (NSDictionary *source in _applicationSnapshot) {
         NSString *identifier = source[@"id"];
         if (!ApplicationRequiresSilence(_applicationSettings[identifier]) || ![source[@"processes"] count]) continue;
+        // A rejected first mute is rolled back with its original error. It
+        // must never silence the entire Mac as a side effect of that attempt.
+        if ([_pendingLocalSilence isEqual:identifier] && _applicationErrors[identifier]) continue;
         UVApplicationRoute *route = routes[identifier];
         NSSet *required = [NSSet setWithArray:source[@"processes"]];
         NSSet *covered = [NSSet setWithArray:route.processes ?: @[]];
         if (route && [required isSubsetOfSet:covered] && [route healthyAtRate:_sampleRate]) continue;
-        mustMute = YES;
-        _applicationErrors[identifier] = Failure(message, noErr);
+        if (!unprotected) unprotected = [NSMutableArray array];
+        [unprotected addObject:identifier];
     }
-    if (!mustMute) return YES;
-    _muted = YES;
-    _applicationSafetyError = message;
+    if (!unprotected.count) {
+        // macOS can also unmute from Control Center or a hardware key.
+        if (_usesSystemVolume && !_muted && _applicationSafetyError.length) {
+            _applicationSafetyError = nil;
+            [self updateApplicationGains];
+        }
+        return YES;
+    }
+    if (!_usesSystemVolume || _muted || (self.ownsDefaultOutput && UVWriteSystemMute(_device, YES))) {
+        _muted = YES;
+        _applicationSafetyError = @"应用静音暂时失效，已静音总音量。请重试后手动取消总静音。";
+    } else {
+        _applicationSafetyError = @"应用静音未生效，请暂停播放并重试。";
+    }
+    for (NSString *identifier in unprotected)
+        _applicationErrors[identifier] = Failure(_applicationSafetyError, noErr);
     VDMuteImmediately(_dsp);
     for (UVApplicationRoute *route in _applicationRoutes.allValues) VDMuteImmediately(route.dsp);
     for (UVApplicationRoute *route in routes.allValues) VDMuteImmediately(route.dsp);
@@ -554,9 +726,9 @@ fail:
     for (NSDictionary *source in _applicationSnapshot) {
         NSString *identifier = source[@"id"];
         NSDictionary *setting = _applicationSettings[identifier];
-        // Keep an existing route at 100% until it goes away, avoiding HAL churn
-        // whenever a slider crosses 100% or mute is toggled.
-        if ([source[@"processes"] count] && (_applicationRoutes[identifier] ||
+        // Software routes stay in place at 100% to avoid changing master
+        // membership. Local apps can return directly to the system mixer.
+        if ([source[@"processes"] count] && ((!_usesSystemVolume && _applicationRoutes[identifier]) ||
             ApplicationLevel(setting[@"volume"]) < 1 || [setting[@"muted"] boolValue]))
             desired[identifier] = source[@"processes"];
     }
@@ -646,7 +818,7 @@ fail:
     if (retired.count) [NSThread sleepForTimeInterval:0.02];
     [self enforceApplicationMuteSafetyWithRoutes:next];
     NSError *masterError = nil;
-    if (![self setMasterExclusions:[exclusions.allObjects sortedArrayUsingSelector:@selector(compare:)] error:&masterError]) {
+    if (!_usesSystemVolume && ![self setMasterExclusions:[exclusions.allObjects sortedArrayUsingSelector:@selector(compare:)] error:&masterError]) {
         for (UVApplicationRoute *route in prepared) [route stop];
         [self updateApplicationGains];
         for (NSString *identifier in changed) _applicationErrors[identifier] = masterError;
@@ -675,10 +847,11 @@ fail:
     return failed.count == 0;
 }
 - (void)refreshApplications {
-    if (_refreshingApplications) return;
+    if (_refreshingApplications || _masterOnly) return;
     _refreshingApplications = YES;
     NSArray *previous = self.applications;
     BOOL wasMuted = _muted;
+    NSString *previousSafetyError = _applicationSafetyError;
     NSArray *discovered = [self discoverApplications];
     if (!discovered) {
         // Keep live channels and their exclusions intact until HAL supplies a
@@ -701,14 +874,15 @@ fail:
         if (![present containsObject:identifier]) [_applicationRetries removeObjectForKey:identifier];
     [self reconcileApplicationRoutes:nil];
     _refreshingApplications = NO;
-    if ((![previous isEqual:self.applications] || wasMuted != _muted) && self.stateChanged) self.stateChanged();
+    if ((![previous isEqual:self.applications] || wasMuted != _muted || previousSafetyError != _applicationSafetyError) &&
+        self.stateChanged) self.stateChanged();
 }
 - (void)saveApplicationSettings {
     NSMutableDictionary *persistent = [NSMutableDictionary dictionary];
     for (NSString *identifier in _applicationSettings) {
         if (![identifier hasPrefix:@"pid:"]) persistent[identifier] = _applicationSettings[identifier];
     }
-    [[self applicationDefaults] setObject:persistent forKey:UVApplicationPreferences];
+    [[self applicationDefaults] setObject:persistent forKey:self.applicationPreferenceKey];
 }
 - (BOOL)changeApplication:(NSString *)identifier volume:(NSNumber *)volume muted:(NSNumber *)muted error:(NSError **)error {
     NSDictionary *source = nil;
@@ -720,6 +894,8 @@ fail:
     NSDictionary *previous = _applicationSettings[identifier];
     NSDictionary *setting = @{@"volume":volume ?: @(ApplicationLevel(previous[@"volume"])),
                               @"muted":muted ?: @([previous[@"muted"] boolValue])};
+    if ([_feedbackApplication isEqual:identifier] && ApplicationRequiresSilence(setting))
+        [_feedbackSound stop];
     // During an ordinary drag, only the target gain changes. Avoid querying
     // every other aggregate and resetting unrelated retry deadlines.
     UVApplicationRoute *route = _applicationRoutes[identifier];
@@ -741,7 +917,10 @@ fail:
     [_applicationRetries removeObjectForKey:identifier];
     [_applicationErrors removeObjectForKey:identifier];
     _routingRetryDeadline = 0; // An explicit adjustment is also a retry request.
+    if (_usesSystemVolume && !ApplicationRequiresSilence(previous) && ApplicationRequiresSilence(setting))
+        _pendingLocalSilence = identifier;
     [self reconcileApplicationRoutes:nil];
+    _pendingLocalSilence = nil;
     if (_applicationErrors[identifier]) {
         if (error) *error = _applicationErrors[identifier];
         if (previous) _applicationSettings[identifier] = previous;
@@ -766,17 +945,130 @@ fail:
     return [self changeApplication:identifier volume:nil muted:@(muted) error:error];
 }
 - (void)resetApplicationVolumes {
+    if (_masterOnly) return; // A call profile must not erase the stereo mix.
     [_applicationSettings removeAllObjects];
     [_applicationErrors removeAllObjects];
     [_applicationRetries removeAllObjects];
     _routingRetrySnapshot = nil;
     _routingRetryDeadline = 0;
+    if (_usesSystemVolume) [self reconcileApplicationRoutes:nil];
     [self updateApplicationGains];
     [self saveApplicationSettings];
     if (self.stateChanged) self.stateChanged();
 }
-- (void)playFeedback {
-    if (_running && _dsp && !_muted && _volume > 0) VDTriggerFeedback(_dsp);
+- (NSSound *)newFeedbackSound {
+    return [[NSSound alloc] initWithData:FeedbackAIFF()];
+}
+- (BOOL)playFeedbackForApplication:(NSString *)identifier {
+    if (!_running || _muted || _volume <= 0 || _lastError.length ||
+        _applicationSafetyError.length || !self.ownsDefaultOutput) return NO;
+    UVApplicationRoute *route = nil;
+    if (identifier) {
+        // A debounce timer may outlive the app or an unsuccessful handover.
+        NSDictionary *source = nil;
+        for (NSDictionary *row in _applicationSnapshot)
+            if ([row[@"id"] isEqual:identifier]) { source = row; break; }
+        if (![source[@"processes"] count] || _applicationErrors[identifier] ||
+            [self gainForApplication:identifier] <= 0) return NO;
+        route = _applicationRoutes[identifier];
+        if (route && ![route.processes isEqual:source[@"processes"]]) return NO;
+        if (!route && ApplicationLevel(_applicationSettings[identifier][@"volume"]) < 1) return NO;
+    }
+    if (!_usesSystemVolume) {
+        // An independent route already applies both the app and master gains.
+        VDState *target = route ? route.dsp : _dsp;
+        if (!target) return NO;
+        VDTriggerFeedback(target);
+        return YES;
+    }
+    // The hardware applies master gain once, downstream. Never use the alerts
+    // device or change its volume. Recheck mute rather than trusting a UI poll.
+    float level;
+    BOOL muted;
+    if (!UVReadSystemVolume(_device, &level, &muted) || muted || level <= 0) return NO;
+    if (!_feedbackSound) {
+        _feedbackSound = [self newFeedbackSound];
+        _feedbackSound.playbackDeviceIdentifier = _selectedUID;
+    }
+    if (!_feedbackSound || !self.ownsDefaultOutput) return NO;
+    if (_feedbackSound.playing) [_feedbackSound stop];
+    _feedbackSound.volume = identifier ? [self gainForApplication:identifier] : 1;
+    if (![_feedbackSound play]) return NO;
+    _feedbackApplication = [identifier copy];
+    _nativeFeedbackCount++;
+    return YES;
+}
+- (void)beginMonitoringPlayback {
+    _running = YES;
+    [self refreshApplications];
+    if (_dsp) VDSetGain(_dsp, _muted ? 0 : _volume * _volume);
+    __weak UVAudioController *weakSelf = self;
+    _healthTimer = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) {
+        [weakSelf checkHealth];
+    }];
+    if (self.stateChanged) self.stateChanged();
+}
+
+- (BOOL)attachSystemDevice:(NSDictionary *)device selectOutput:(BOOL)selectOutput error:(NSError **)error {
+    AudioDeviceID target = [device[@"id"] unsignedIntValue];
+    NSString *uid = device[@"uid"];
+    float volume;
+    BOOL muted;
+    double rate = 0;
+    // The HAL object can disappear between device discovery and activation.
+    // Revalidate its identity before reading or selecting an output.
+    if (_running || !UVUsesSystemVolume(device) || !target || !uid.length || !Alive(target) ||
+        ![StringProperty(target, kAudioDevicePropertyDeviceUID) isEqual:uid] ||
+        !UVReadSystemVolume(target, &volume, &muted)) {
+        if (error) *error = Failure(@"无法更新系统音量，请重试。", noErr);
+        return NO;
+    }
+    OSStatus status = Read(target, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal,
+                           sizeof(rate), &rate);
+    if (status != noErr || !isfinite(rate) || rate <= 0) {
+        if (error) *error = Failure(@"无法读取音箱采样率。", status);
+        return NO;
+    }
+    AudioDeviceID previous = DefaultDevice(kAudioHardwarePropertyDefaultOutputDevice);
+    if (previous != target) {
+        if (!selectOutput || !previous) {
+            if (error) *error = Failure(@"无法将输出切换到音箱。", noErr);
+            return NO;
+        }
+        // A deliberate switch is a normal system selection. Leave
+        // it in place on quit and respect the user's separate alerts output.
+        status = SetDefault(kAudioHardwarePropertyDefaultOutputDevice, target);
+        if (status != noErr || DefaultDevice(kAudioHardwarePropertyDefaultOutputDevice) != target) {
+            if (error) *error = Failure(@"无法将输出切换到音箱。", status);
+            return NO;
+        }
+    }
+    [self clearError];
+    _device = target;
+    _deviceName = device[@"name"];
+    _selectedUID = uid;
+    _sampleRate = rate;
+    _softwareVolume = _volume;
+    _softwareMuted = _muted;
+    _softwareSafetyError = _applicationSafetyError;
+    _volume = volume;
+    _muted = muted;
+    _applicationSafetyError = nil;
+    _usesSystemVolume = YES;
+    _bluetoothOutput = [device[@"isBluetooth"] boolValue];
+    _masterOnly = [device[@"masterOnly"] boolValue] || !MixerSampleRate(rate) || !PlaybackOnlyStereo(target);
+    // Preserve existing speaker, Bluetooth and software presets. New wired
+    // headphones and external system-volume outputs get isolated settings.
+    if (!_bluetoothOutput && (![device[@"isBuiltIn"] boolValue] || [device[@"isHeadphones"] boolValue]))
+        _nativeDevicePreferences = [@"USBVolume.deviceApplications." stringByAppendingString:uid];
+    _applicationSnapshot = @[];
+    [self loadApplicationSettings];
+    // No master capture for local playback. Only adjusted applications need taps.
+    [self beginMonitoringPlayback];
+    return YES;
+}
+- (BOOL)followSystemDevice:(NSDictionary *)device {
+    return [device[@"isDefault"] boolValue] && [self attachSystemDevice:device selectOutput:NO error:nil];
 }
 - (BOOL)startDeviceUID:(NSString *)uid error:(NSError **)error {
     [self stop];
@@ -801,9 +1093,17 @@ fail:
         problem = Failure(@"eqMac 正在接管系统输出。请先退出 eqMac，再开启 USB 音量。", noErr);
         goto fail;
     }
+    if (UVUsesSystemVolume(selection)) {
+        if ([self attachSystemDevice:selection selectOutput:YES error:&problem]) return YES;
+        goto fail;
+    }
+    if (!_previousOutput || !Alive(_device) || ![StringProperty(_device, kAudioDevicePropertyDeviceUID) isEqual:uid] ||
+        !PlaybackOnlyStereo(_device)) {
+        problem = Failure(@"音箱的音频格式已改变，请重新启用。", noErr); goto fail;
+    }
     status = Read(_device, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal,
                   sizeof(_sampleRate), &_sampleRate);
-    if (status != noErr || !isfinite(_sampleRate) || _sampleRate < 8000 || _sampleRate > 192000) {
+    if (status != noErr || !MixerSampleRate(_sampleRate)) {
         _sampleRate = 0;
         problem = Failure(@"无法读取音箱采样率。", status); goto fail;
     }
@@ -871,26 +1171,25 @@ fail:
         problem = Failure(@"音频启动失败。", status); goto fail;
     }
     _startedIO = YES;
+    // Preparing taps and aggregates can take time. Revalidate the target and
+    // never override an unrelated output selection made in the meantime.
+    if (DefaultDevice(kAudioHardwarePropertyDefaultOutputDevice) != _previousOutput ||
+        ![StringProperty(_device, kAudioDevicePropertyDeviceUID) isEqual:uid] || !PlaybackOnlyStereo(_device)) {
+        problem = Failure(@"无法将输出切换到音箱。", noErr); goto fail;
+    }
     if (_previousOutput != _device) {
         status = SetDefault(kAudioHardwarePropertyDefaultOutputDevice, _device);
         if (status != noErr) { problem = Failure(@"无法将输出切换到音箱。", status); goto fail; }
         _changedOutput = YES;
     }
-    if (_previousSystemOutput != _device) {
+    // Respect a separately configured alerts device.
+    if (_previousSystemOutput == _previousOutput && _previousSystemOutput != _device &&
+        DefaultDevice(kAudioHardwarePropertyDefaultSystemOutputDevice) == _previousSystemOutput) {
         status = SetDefault(kAudioHardwarePropertyDefaultSystemOutputDevice, _device);
         if (status != noErr) { problem = Failure(@"无法将提示音切换到音箱。", status); goto fail; }
         _changedSystemOutput = YES;
     }
-    _running = YES;
-    [self refreshApplications];
-    VDSetGain(_dsp, _muted ? 0 : _volume * _volume);
-    {
-        __weak UVAudioController *weakSelf = self;
-        _healthTimer = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) {
-            [weakSelf checkHealth];
-        }];
-    }
-    if (self.stateChanged) self.stateChanged();
+    [self beginMonitoringPlayback];
     return YES;
 fail:
     _lastError = problem.userInfo[@"UVMessageKey"] ?: @"音频启动失败。";
@@ -908,13 +1207,17 @@ fail:
 - (NSString *)healthIssue {
     NSString *issue = nil;
     double rate = 0;
-    if (!Alive(_device) || !Alive(_aggregate)) issue = @"音箱已断开。重新连接后，点击启用。";
+    if (!Alive(_device) || ![StringProperty(_device, kAudioDevicePropertyDeviceUID) isEqual:_selectedUID] ||
+        (!_usesSystemVolume && !Alive(_aggregate))) issue = @"音箱已断开。重新连接后，点击启用。";
     else if (DefaultDevice(kAudioHardwarePropertyDefaultOutputDevice) != _device)
         issue = @"系统输出已改变，控制已停止。请关闭 eqMac 等音频处理软件后重新启用。";
-    else if (Read(_device, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal,
+    else if (_usesSystemVolume && !UVHasSystemVolumeControls(_device))
+        issue = @"无法更新系统音量，请重试。";
+    else if ((!_masterOnly && !PlaybackOnlyStereo(_device)) ||
+             Read(_device, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal,
                   sizeof(rate), &rate) != noErr || !isfinite(rate) || fabs(rate - _sampleRate) >= 1.0 ||
-             !ValidStreams(_aggregate, kAudioDevicePropertyScopeInput, _sampleRate) ||
-             !ValidStreams(_aggregate, kAudioDevicePropertyScopeOutput, _sampleRate))
+             (!_usesSystemVolume && (!ValidStreams(_aggregate, kAudioDevicePropertyScopeInput, _sampleRate) ||
+             !ValidStreams(_aggregate, kAudioDevicePropertyScopeOutput, _sampleRate))))
         issue = @"音箱的音频格式已改变，请重新启用。";
     return issue;
 }
@@ -927,13 +1230,18 @@ fail:
     // The DSP renders silence for those callbacks. They are diagnostic, not a reason
     // to tear down a healthy route and unexpectedly restore unattenuated playback.
     if (issue) {
+        BOOL leftLocal = _usesSystemVolume && !self.ownsDefaultOutput;
         [self stop];
-        _lastError = issue;
+        _lastError = leftLocal ? @"" : issue;
         _lastErrorStatus = noErr;
         if (self.stateChanged) self.stateChanged();
     } else [self refreshApplications];
 }
 - (void)stop {
+    [_feedbackSound stop];
+    _feedbackSound = nil;
+    _feedbackApplication = nil;
+    _nativeFeedbackCount = 0;
     [_healthTimer invalidate]; _healthTimer = nil;
     for (UVApplicationRoute *route in _applicationRoutes.allValues) [route stop];
     [_applicationRoutes removeAllObjects];
@@ -969,11 +1277,26 @@ fail:
     _tap = kAudioObjectUnknown;
     if (_dsp) VDDestroy(_dsp);
     _dsp = NULL;
+    if (_usesSystemVolume) {
+        _usesSystemVolume = NO;
+        _bluetoothOutput = NO;
+        _nativeDevicePreferences = nil;
+        _masterOnly = NO;
+        _volume = _softwareVolume;
+        _muted = _softwareMuted;
+        _applicationSafetyError = _softwareSafetyError;
+        _softwareSafetyError = nil;
+        _applicationSnapshot = @[];
+        [self loadApplicationSettings];
+        [self clearError];
+    }
     _running = NO;
     if (self.stateChanged) self.stateChanged();
 }
 - (BOOL)ownsDefaultOutput {
-    return _running && _device != kAudioObjectUnknown && DefaultDevice(kAudioHardwarePropertyDefaultOutputDevice) == _device;
+    return _running && _device != kAudioObjectUnknown &&
+        DefaultDevice(kAudioHardwarePropertyDefaultOutputDevice) == _device &&
+        [StringProperty(_device, kAudioDevicePropertyDeviceUID) isEqual:_selectedUID];
 }
 
 - (NSDictionary *)diagnostics {
@@ -988,11 +1311,12 @@ fail:
                             @"aggregateID":@(route.aggregate)}];
     }
     return @{@"running":@(_running), @"device":_deviceName ?: @"", @"uid":_selectedUID ?: @"",
+             @"usesSystemVolume":@(_usesSystemVolume), @"bluetoothOutput":@(_bluetoothOutput), @"masterOnly":@(_masterOnly),
              @"volume":@(_volume), @"muted":@(_muted), @"sampleRate":@(_sampleRate),
              @"callbacks":@(stats.callbacks), @"frames":@(stats.frames),
              @"inputPeak":@(stats.inputPeak), @"outputPeak":@(stats.outputPeak),
              @"currentGain":@(stats.currentGain), @"formatErrors":@(stats.formatErrors),
-             @"feedbackCount":@(stats.feedbackCount), @"feedbackFramesRemaining":@(stats.feedbackFramesRemaining),
+             @"feedbackCount":@(_nativeFeedbackCount + stats.feedbackCount), @"feedbackFramesRemaining":@(stats.feedbackFramesRemaining),
              @"error":self.lastError, @"defaultOutput":@(DefaultDevice(kAudioHardwarePropertyDefaultOutputDevice)),
              @"deviceID":@(_device), @"tapID":@(_tap), @"aggregateID":@(_aggregate),
              @"applications":self.applications, @"applicationSafetyError":self.applicationSafetyError, @"applicationRouteCount":@(_applicationRoutes.count),

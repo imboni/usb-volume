@@ -1,7 +1,119 @@
 // Exercise actual route planning, persistence and PCM gain with a fake HAL.
 // No audio hardware, permission prompt or user preferences are accessed.
 #import "../Sources/AudioController.m"
+#import <AudioToolbox/AudioHardwareService.h>
 #include <assert.h>
+
+// The system-volume adapter is linked unchanged. Only these HAL calls are
+// replaced, so an unexpected attempt to change the output or alerts fails.
+static const AudioDeviceID localDevice = 72;
+static AudioDeviceID defaultDevice = 72;
+static float hardwareLevel = 0.25f;
+static UInt32 hardwareMute = 1;
+static unsigned hardwareWrites, outputSelections;
+static BOOL rejectWrites, rejectReads, bluetooth;
+static UInt32 outputChannels = 2, inputChannels, transport, outputTerminal;
+static double hardwareSampleRate = 48000;
+static BOOL canSetVolume = YES, canSetMute = YES, rejectLayout, ignoreSelection;
+static NSString *hardwareUID;
+
+OSStatus AudioObjectIsPropertySettable(AudioObjectID object, const AudioObjectPropertyAddress *address,
+                                       Boolean *writable) {
+    assert(object == localDevice && address->mScope == kAudioDevicePropertyScopeOutput);
+    *writable = address->mSelector == kAudioDevicePropertyMute ? canSetMute : canSetVolume;
+    return noErr;
+}
+OSStatus AudioObjectGetPropertyDataSize(AudioObjectID object, const AudioObjectPropertyAddress *address,
+                                       UInt32 qualifierSize, const void *qualifier, UInt32 *size) {
+    switch (address->mSelector) {
+        case kAudioHardwarePropertyDevices:
+            assert(object == kAudioObjectSystemObject);
+            *size = sizeof(AudioDeviceID);
+            break;
+        case kAudioDevicePropertyStreamConfiguration:
+            assert(object == localDevice);
+            if (rejectLayout && address->mScope == kAudioDevicePropertyScopeInput) return kAudioHardwareBadDeviceError;
+            *size = sizeof(AudioBufferList);
+            break;
+        case kAudioDevicePropertyStreams:
+            assert(object == localDevice && address->mScope == kAudioDevicePropertyScopeOutput);
+            *size = sizeof(AudioStreamID);
+            break;
+        default: abort();
+    }
+    return noErr;
+}
+OSStatus AudioObjectGetPropertyData(AudioObjectID object, const AudioObjectPropertyAddress *address,
+                                    UInt32 qualifierSize, const void *qualifier, UInt32 *size, void *data) {
+    switch (address->mSelector) {
+        case kAudioHardwarePropertyDevices:
+            *(AudioDeviceID *)data = localDevice;
+            return noErr;
+        case kAudioDevicePropertyStreamConfiguration: {
+            AudioBufferList *list = data;
+            list->mNumberBuffers = 1;
+            list->mBuffers[0].mNumberChannels = address->mScope == kAudioDevicePropertyScopeOutput ?
+                outputChannels : inputChannels;
+            return noErr;
+        }
+        case kAudioDevicePropertyStreams:
+            *(AudioStreamID *)data = 45;
+            return noErr;
+        case kAudioStreamPropertyTerminalType:
+            assert(object == 45);
+            *(UInt32 *)data = outputTerminal;
+            return noErr;
+        case kAudioObjectPropertyManufacturer:
+            *(CFStringRef *)data = CFBridgingRetain(@"HAL test");
+            return noErr;
+        case kAudioDevicePropertyTransportType:
+            *(UInt32 *)data = transport;
+            return noErr;
+        case kAudioHardwarePropertyDefaultOutputDevice:
+        case kAudioHardwarePropertyDefaultSystemOutputDevice:
+            assert(object == kAudioObjectSystemObject);
+            *(AudioObjectID *)data = defaultDevice;
+            return noErr;
+        case kAudioDevicePropertyDeviceUID:
+        case kAudioObjectPropertyName:
+            *(CFStringRef *)data = CFBridgingRetain(object == localDevice ?
+                (hardwareUID ?: (bluetooth ? @"airpods" : @"internal")) : @"other");
+            return noErr;
+        case kAudioDevicePropertyNominalSampleRate:
+            *(double *)data = hardwareSampleRate;
+            return noErr;
+        case kAudioDevicePropertyDeviceIsAlive:
+            *(UInt32 *)data = object == localDevice;
+            return noErr;
+        case kAudioHardwareServiceDeviceProperty_VirtualMainVolume:
+            assert(object == localDevice);
+            if (rejectReads) return kAudioHardwareBadDeviceError;
+            *(float *)data = hardwareLevel;
+            return noErr;
+        case kAudioDevicePropertyMute:
+            assert(object == localDevice);
+            *(UInt32 *)data = hardwareMute;
+            return noErr;
+        default: abort();
+    }
+}
+OSStatus AudioObjectSetPropertyData(AudioObjectID object, const AudioObjectPropertyAddress *address,
+                                    UInt32 qualifierSize, const void *qualifier, UInt32 size, const void *data) {
+    if (address->mSelector == kAudioHardwarePropertyDefaultOutputDevice) {
+        assert(object == kAudioObjectSystemObject);
+        ++outputSelections;
+        if (!ignoreSelection) defaultDevice = *(const AudioDeviceID *)data;
+        return noErr;
+    }
+    assert(object == localDevice && defaultDevice == localDevice);
+    if (rejectWrites) return kAudioHardwareBadDeviceError;
+    ++hardwareWrites;
+    if (address->mSelector == kAudioHardwareServiceDeviceProperty_VirtualMainVolume)
+        hardwareLevel = *(const float *)data;
+    else if (address->mSelector == kAudioDevicePropertyMute) hardwareMute = *(const UInt32 *)data;
+    else abort();
+    return noErr;
+}
 
 @interface UVMemoryDefaults : NSUserDefaults
 @property(nonatomic) NSMutableDictionary *values;
@@ -53,9 +165,23 @@ static NSMutableArray<NSString *> *events;
 }
 @end
 
+// The fake player records requests, never opening the user's audio device.
+@interface UVFeedbackSpy : NSObject
+@property(nonatomic, copy) NSString *playbackDeviceIdentifier;
+@property(nonatomic) float volume;
+@property(nonatomic, getter=isPlaying) BOOL playing;
+@property(nonatomic) NSUInteger plays;
+@end
+@implementation UVFeedbackSpy
+- (BOOL)play { self.plays++; self.playing = YES; return YES; }
+- (BOOL)stop { self.playing = NO; return YES; }
+@end
+
 @interface UVApplicationTestAudio : UVAudioController
+@property(nonatomic) UVFeedbackSpy *player;
 @property(nonatomic) NSArray<NSDictionary *> *discovery;
 @property(nonatomic) NSArray<NSDictionary *> *deviceScan;
+@property(nonatomic) BOOL scanHAL;
 @property(nonatomic) NSUInteger failedProbes;
 @property(nonatomic) NSMutableArray<UVFakeApplicationRoute *> *created;
 @property(nonatomic) NSArray<NSNumber *> *excluded;
@@ -67,10 +193,15 @@ static NSMutableArray<NSString *> *events;
 @property(nonatomic) NSTimeInterval clock;
 @end
 @implementation UVApplicationTestAudio
+- (NSSound *)newFeedbackSound {
+    self.player = [UVFeedbackSpy new];
+    return (NSSound *)self.player;
+}
 - (NSUserDefaults *)applicationDefaults { return testDefaults; }
 - (NSTimeInterval)routingTime { return self.clock; }
-- (NSArray<NSDictionary *> *)discoverDevices { return self.deviceScan; }
+- (NSArray<NSDictionary *> *)discoverDevices { return self.scanHAL ? [super discoverDevices] : self.deviceScan; }
 - (NSString *)healthIssue {
+    if (self.usesSystemVolume) return [super healthIssue];
     if (!self.failedProbes) return nil;
     self.failedProbes--;
     return @"音箱已断开。重新连接后，点击启用。";
@@ -118,6 +249,305 @@ static UVApplicationTestAudio *Audio(void) {
     return audio;
 }
 static void Close(float actual, float expected) { assert(fabsf(actual - expected) < 0.00001f); }
+
+static void TestFeedbackData(void) {
+    NSData *data = FeedbackAIFF();
+    assert(data.length == 54 + 2 * 3840);
+    NSSound *decoded = [[NSSound alloc] initWithData:data]; // decode only, no playback
+    assert(decoded && fabs(decoded.duration - 0.08) < 0.001);
+    const uint8_t *bytes = data.bytes;
+    assert(!memcmp(bytes, "FORM", 4) && !memcmp(bytes + 8, "AIFFCOMM", 8));
+    assert(!memcmp(bytes + 38, "SSND", 4));
+    assert(OSReadBigInt32(bytes, 4) == data.length - 8);
+    assert(OSReadBigInt32(bytes, 22) == 3840);
+    assert(OSReadBigInt32(bytes, 42) == data.length - 46);
+    float samples[3840];
+    assert(VDGenerateFeedback(48000, samples, 3840) == 3840);
+    for (NSUInteger i = 0; i < 3840; ++i) {
+        int16_t encoded = (int16_t)OSReadBigInt16(bytes, 54 + 2*i);
+        assert(encoded == (int16_t)lrintf(samples[i] * INT16_MAX));
+    }
+    [testDefaults.values removeAllObjects];
+    UVApplicationTestAudio *software = Audio();
+    [software setValue:@(localDevice) forKey:@"device"];
+    [software setValue:@"internal" forKey:@"selectedUID"];
+    assert([software setApplicationVolume:0.4 forID:@"music" error:nil]);
+    UVFakeApplicationRoute *music = software.created.lastObject;
+    Close([music renderGain], 0.04); // master 0.5² × application 0.4²
+    assert([software playFeedbackForApplication:@"music"] && !software.player);
+    float output[2 * 3840];
+    AudioBufferList out = {1, {{2, sizeof(output), output}}};
+    VDProcess(music.dsp, NULL, &out);
+    for (unsigned i = 0; i < 3840; ++i) Close(output[i * 2], samples[i] * 0.04);
+    assert([software setApplicationMuted:YES forID:@"music" error:nil]);
+    assert(![software playFeedbackForApplication:@"music"]);
+    [software stop];
+}
+
+static void TestBluetoothVolume(void) {
+    bluetooth = YES;
+    defaultDevice = localDevice;
+    hardwareLevel = 0.54f;
+    hardwareMute = 0;
+    unsigned before = hardwareWrites, selections = outputSelections;
+    NSDictionary *macMix = @{@"music":@{@"volume":@0.2, @"muted":@YES}};
+    testDefaults.values = [@{UVLocalApplicationPreferences:macMix} mutableCopy];
+    UVApplicationTestAudio *audio = [UVApplicationTestAudio new];
+    audio.created = [NSMutableArray array];
+    audio.discovery = @[Source(@"music", @[@10])];
+    NSMutableDictionary *headphones = [@{@"name":@"AirPods 4", @"uid":@"airpods", @"id":@(localDevice),
+        @"isDefault":@YES, @"isBluetooth":@YES, @"supportsSystemVolume":@YES} mutableCopy];
+    audio.deviceScan = @[headphones];
+    assert([audio followSystemDevice:headphones] && audio.usesSystemVolume && !audio.masterOnly);
+    assert(!audio.muted && !audio.created.count && hardwareWrites == before);
+    Close(audio.volume, 0.54);
+    assert([audio playFeedbackForApplication:nil]);
+    assert([audio.player.playbackDeviceIdentifier isEqual:@"airpods"] && audio.player.volume == 1);
+    assert([audio setApplicationVolume:0.6f forID:@"music" error:nil]);
+    Close([audio.created.lastObject renderGain], 0.36f);
+    assert([audio playFeedbackForApplication:@"music"]);
+    Close(audio.player.volume, 0.36f);
+    assert(audio.player.plays == 2 && audio.player.playing && hardwareWrites == before);
+    audio.volume = 0.4f;
+    audio.muted = YES;
+    assert(!audio.player.playing && ![audio playFeedbackForApplication:nil]);
+    assert(hardwareLevel == 0.4f && hardwareMute && hardwareWrites == before + 2);
+    hardwareLevel = 0.5f;
+    hardwareMute = 0;
+    assert([audio refreshSystemVolume] && !audio.muted);
+    Close([audio.created.lastObject renderGain], 0.36f);
+    [audio stop];
+    assert([testDefaults.values[UVLocalApplicationPreferences] isEqual:macMix]);
+    assert(testDefaults.values[UVBluetoothApplicationPreferences][@"music"]);
+    headphones[@"masterOnly"] = @YES;
+    assert([audio followSystemDevice:headphones] && audio.masterOnly);
+    [audio checkHealth];
+    assert(!audio.applications.count && audio.created.count == 1);
+    assert(![audio setApplicationVolume:0.2f forID:@"music" error:nil]);
+    [audio stop];
+    headphones[@"masterOnly"] = @NO;
+    assert([audio startDeviceUID:@"airpods" error:nil] && !audio.masterOnly);
+    assert(audio.created.count == 2 && outputSelections == selections && hardwareWrites == before + 2);
+    Close([audio.created.lastObject renderGain], 0.36f);
+    [audio stop];
+    bluetooth = NO;
+}
+
+static void TestLocalVolume(void) {
+    NSDictionary *usb = @{@"music":@{@"volume":@0.2, @"muted":@YES}};
+    testDefaults.values = [@{UVApplicationPreferences:usb} mutableCopy];
+    UVApplicationTestAudio *audio = [UVApplicationTestAudio new];
+    audio.volume = 0.37f;
+    audio.created = [NSMutableArray array];
+    audio.discovery = @[Source(@"music", @[@10]), Source(@"browser", @[@20])];
+    NSDictionary *mac = @{@"name":@"Mac speakers", @"uid":@"internal", @"id":@(localDevice),
+                          @"isDefault":@YES, @"isBuiltIn":@YES};
+    audio.deviceScan = @[mac];
+    // Stale discovery and incomplete reads must not change a system output.
+    defaultDevice = 91;
+    assert(![audio followSystemDevice:mac] && !audio.running);
+    defaultDevice = localDevice;
+    rejectReads = YES;
+    assert(![audio followSystemDevice:mac] && !audio.running);
+    rejectReads = NO;
+    assert([audio followSystemDevice:mac] && audio.usesSystemVolume && audio.ownsDefaultOutput);
+    [audio checkHealth];
+    assert(audio.running && audio.muted && !audio.created.count && !hardwareWrites && !outputSelections);
+    assert(![audio playFeedbackForApplication:nil] && !audio.player);
+    assert([audio.diagnostics[@"tapID"] intValue] == 0 && [audio.diagnostics[@"aggregateID"] intValue] == 0);
+    Close(audio.volume, 0.25);
+    audio.volume = 0.4f;
+    assert(hardwareLevel == 0.4f && hardwareMute);
+    audio.muted = NO;
+    assert(!hardwareMute && hardwareWrites == 2);
+    assert([audio playFeedbackForApplication:nil]);
+    assert([audio.player.playbackDeviceIdentifier isEqual:@"internal"] && audio.player.volume == 1);
+    assert(![audio playFeedbackForApplication:@"missing"]);
+    defaultDevice = 91;
+    assert(![audio playFeedbackForApplication:nil]);
+    defaultDevice = localDevice;
+    hardwareMute = 1;
+    assert(![audio playFeedbackForApplication:nil]);
+    hardwareMute = 0;
+    hardwareLevel = 0;
+    assert(![audio playFeedbackForApplication:nil]);
+    hardwareLevel = 0.4f;
+    rejectReads = YES;
+    assert(![audio playFeedbackForApplication:nil]);
+    rejectReads = NO;
+    assert(audio.player.plays == 1 && hardwareWrites == 2);
+    audio.failPrepare = YES;
+    NSError *error = nil;
+    assert(![audio setApplicationMuted:YES forID:@"browser" error:&error] && error.code == -50);
+    assert(![audio setApplicationVolume:0 forID:@"browser" error:&error] && error.code == -50);
+    assert(!audio.applicationSafetyError.length && !audio.muted && !hardwareMute && hardwareWrites == 2);
+    audio.failPrepare = NO;
+    assert([audio setApplicationVolume:0.5 forID:@"music" error:nil]);
+    UVFakeApplicationRoute *music = audio.created.lastObject;
+    assert(music && !audio.excluded);
+    Close([music renderGain], 0.25); // Native master is applied once, after the app DSP.
+    hardwareLevel = 0.8f;
+    hardwareMute = 1;
+    assert([audio refreshSystemVolume] && audio.muted && ![audio refreshSystemVolume]);
+    Close(audio.volume, 0.8f);
+    assert(hardwareWrites == 2);
+    rejectReads = YES;
+    assert([audio refreshSystemVolume] && audio.lastError.length);
+    assert(![audio refreshSystemVolume] && audio.muted && audio.volume == 0.8f);
+    rejectReads = NO;
+    assert([audio refreshSystemVolume] && !audio.lastError.length);
+    rejectWrites = YES;
+    audio.volume = 0.9f;
+    audio.muted = NO;
+    assert(audio.muted && audio.lastError.length && hardwareMute);
+    Close(audio.volume, 0.8f);
+    rejectWrites = NO;
+    audio.muted = NO;
+    assert(!audio.lastError.length && !hardwareMute);
+    Close([music renderGain], 0.25);
+    assert([audio setApplicationVolume:1 forID:@"browser" error:nil]);
+    assert([audio playFeedbackForApplication:@"browser"] && audio.player.playing);
+    assert([audio setApplicationMuted:YES forID:@"browser" error:nil]);
+    assert(!audio.player.playing && ![audio playFeedbackForApplication:@"browser"]);
+    assert([testDefaults.values[UVApplicationPreferences] isEqual:usb]);
+    assert([testDefaults.values[UVLocalApplicationPreferences][@"browser"][@"muted"] boolValue]);
+    [audio stop];
+    assert(!audio.usesSystemVolume && !audio.muted && !hardwareMute && hardwareLevel == 0.8f);
+    Close(audio.volume, 0.37f);
+
+    // Only explicit selection can switch from a different default. No
+    // secondary alert route or master tap should be created for the Mac.
+    defaultDevice = 91;
+    assert([audio startDeviceUID:@"internal" error:nil]);
+    assert(defaultDevice == localDevice && outputSelections == 1 && hardwareWrites == 3);
+    assert(audio.usesSystemVolume && audio.created.count == 4 && !audio.excluded);
+    assert([audio.applications[1][@"muted"] boolValue]);
+    for (UVFakeApplicationRoute *route in audio.created) route.healthy = NO;
+    audio.failPrepare = YES;
+    rejectWrites = YES;
+    [audio refreshApplications];
+    assert(!audio.muted && !hardwareMute && audio.applicationSafetyError.length);
+    rejectWrites = NO;
+    [audio refreshApplications];
+    assert(hardwareMute && audio.muted && audio.applicationSafetyError.length);
+    audio.muted = NO;
+    assert(hardwareMute);
+    [audio resetApplicationVolumes];
+    assert([testDefaults.values[UVApplicationPreferences] isEqual:usb]);
+    hardwareMute = 0;
+    assert([audio refreshSystemVolume] && !audio.muted && !audio.applicationSafetyError.length);
+    audio.failPrepare = NO;
+    assert([audio setApplicationVolume:0.4f forID:@"music" error:nil]);
+    UVFakeApplicationRoute *adjusted = audio.created.lastObject;
+    assert([audio setApplicationVolume:1 forID:@"music" error:nil]);
+    [audio refreshApplications];
+    assert(adjusted.stopped); // direct system playback at 100%
+    defaultDevice = 91; // device changed during a drag
+    audio.volume = 0.1f;
+    audio.muted = YES;
+    assert(!audio.ownsDefaultOutput && !hardwareMute && hardwareLevel == 0.8f);
+    [audio checkHealth];
+    assert(!audio.running && outputSelections == 1 && defaultDevice == 91);
+}
+
+static void TestOutputCoverage(void) {
+    unsigned writes = hardwareWrites, switches = outputSelections;
+    NSDictionary *macMix = @{@"music":@{@"volume":@0.4, @"muted":@YES}};
+    testDefaults.values = [@{UVLocalApplicationPreferences:macMix} mutableCopy];
+    UVApplicationTestAudio *audio = [UVApplicationTestAudio new];
+    audio.scanHAL = YES;
+    audio.created = [NSMutableArray array];
+    audio.discovery = @[Source(@"music", @[@10])];
+    defaultDevice = localDevice;
+    hardwareLevel = 0.23f;
+    hardwareMute = 0;
+    transport = kAudioDeviceTransportTypeBuiltIn;
+    outputTerminal = kAudioStreamTerminalTypeHeadphones;
+    hardwareUID = @"jack";
+    NSDictionary *jack = audio.devices.firstObject;
+    assert(UVUsesSystemVolume(jack) && [jack[@"isHeadphones"] boolValue]);
+    assert([jack[@"outputChannels"] unsignedIntValue] == 2 && [jack[@"sampleRate"] doubleValue] == 48000);
+    assert([audio followSystemDevice:jack] && !audio.masterOnly && !audio.created.count);
+    assert([audio setApplicationVolume:0.5f forID:@"music" error:nil]);
+    Close([audio.created.lastObject renderGain], 0.25f);
+    [audio stop];
+    assert([testDefaults.values[UVLocalApplicationPreferences] isEqual:macMix]);
+
+    // The same transport can expose a fixed output, native stereo playback,
+    // or a duplex interface. Only the first needs an explicit software master.
+    transport = kAudioDeviceTransportTypeUSB;
+    hardwareUID = @"dac";
+    outputTerminal = kAudioStreamTerminalTypeSpeaker;
+    canSetVolume = NO;
+    NSDictionary *fixed = audio.devices.firstObject;
+    assert([fixed[@"isUSB"] boolValue] && !UVUsesSystemVolume(fixed));
+    assert(![audio followSystemDevice:fixed] && !audio.running);
+    canSetVolume = YES;
+    rejectReads = YES;
+    NSDictionary *dac = audio.devices.firstObject;
+    assert(UVUsesSystemVolume(dac) && ![dac[@"isHeadphones"] boolValue]);
+    assert(![audio followSystemDevice:dac]); // Read failure never enables a software tap.
+    rejectReads = NO;
+    assert([audio followSystemDevice:dac] && !audio.masterOnly);
+    assert(audio.created.count == 1); // Neither speaker nor headphone settings leaked.
+    assert([audio setApplicationVolume:0.3f forID:@"music" error:nil]);
+    inputChannels = 1;
+    [audio checkHealth];
+    assert(!audio.running);
+    assert([audio followSystemDevice:audio.devices.firstObject] && audio.masterOnly && !audio.applications.count);
+    [audio resetApplicationVolumes]; // The stereo preset survives a call.
+    [audio stop];
+    inputChannels = 0;
+    assert([audio followSystemDevice:audio.devices.firstObject] && !audio.masterOnly);
+    Close([audio.created.lastObject renderGain], 0.09f);
+    hardwareUID = @"replacement";
+    audio.volume = 0.97f;
+    assert(!audio.ownsDefaultOutput && hardwareLevel == 0.23f);
+    [audio checkHealth];
+    assert(!audio.running);
+
+    for (NSNumber *count in @[@1, @6]) {
+        outputChannels = count.unsignedIntValue;
+        assert([audio followSystemDevice:audio.devices.firstObject] && audio.masterOnly);
+        [audio stop];
+        canSetMute = NO;
+        assert(!audio.devices.count);
+        canSetMute = YES;
+    }
+    outputChannels = 0;
+    assert(!audio.devices.count);
+    outputChannels = 2;
+    rejectLayout = YES;
+    assert(!audio.devices.count);
+    rejectLayout = NO;
+    hardwareSampleRate = 384000;
+    assert([audio followSystemDevice:audio.devices.firstObject] && audio.masterOnly);
+    [audio stop];
+    hardwareSampleRate = 48000;
+    for (NSNumber *kind in @[@(kAudioDeviceTransportTypeHDMI), @(kAudioDeviceTransportTypeDisplayPort)]) {
+        transport = kind.unsignedIntValue;
+        assert([audio.devices.firstObject[@"isDisplay"] boolValue] && UVUsesSystemVolume(audio.devices.firstObject));
+        canSetMute = NO;
+        assert([audio.devices.firstObject[@"isDisplay"] boolValue] && !UVUsesSystemVolume(audio.devices.firstObject));
+        canSetMute = YES;
+    }
+    transport = kAudioDeviceTransportTypeAirPlay;
+    assert([audio.devices.firstObject[@"isAirPlay"] boolValue] && [audio.devices.firstObject[@"masterOnly"] boolValue]);
+    transport = kAudioDeviceTransportTypeAggregate;
+    assert(!audio.devices.count);
+    transport = kAudioDeviceTransportTypeVirtual;
+    assert(!audio.devices.count && hardwareWrites == writes && outputSelections == switches);
+
+    // A successful HAL call alone does not establish ownership.
+    transport = kAudioDeviceTransportTypeUSB;
+    defaultDevice = 91;
+    ignoreSelection = YES;
+    NSError *error = nil;
+    assert(![audio startDeviceUID:hardwareUID error:&error] && error && !audio.running);
+    assert(defaultDevice == 91 && outputSelections == switches + 1 && hardwareWrites == writes);
+    ignoreSelection = NO;
+    hardwareUID = nil;
+}
 
 int main(void) {
     @autoreleasepool {
@@ -529,7 +959,11 @@ int main(void) {
         audio.discovery = @[Source(@"pid:42", @[@44])]; [audio refreshApplications];
         assert([audio.applications[0][@"volume"] floatValue] == 1);
         [audio stop];
-        puts("Application audio: passed (device probes, gain, mute, helpers, restart, rollback, persistence, reset, output isolation, zero-level and mute protection, slider isolation).");
+        TestFeedbackData();
+        TestLocalVolume();
+        TestBluetoothVolume();
+        TestOutputCoverage();
+        puts("Application audio: passed (device probes, gain, mute, helpers, restart, rollback, persistence, reset, output isolation, zero-level and mute protection, slider isolation, native volume, Bluetooth, wired headphones, USB DAC, HDMI/DisplayPort, AirPlay, call profiles and route changes).");
     }
     return 0;
 }

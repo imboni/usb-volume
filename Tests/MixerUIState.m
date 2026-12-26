@@ -3,6 +3,8 @@
 #define main UVApplicationMain
 #import "../Sources/main.m"
 #undef main
+#import "GlassPreview.h"
+#import <ServiceManagement/ServiceManagement.h>
 #include <assert.h>
 
 @interface UVMixerTestAudio : UVAudioController
@@ -11,6 +13,9 @@
 @property(nonatomic) BOOL testMuted;
 @property(nonatomic) BOOL testRunning;
 @property(nonatomic) BOOL testOwnership;
+@property(nonatomic) BOOL testLocal;
+@property(nonatomic) BOOL testMasterOnly;
+@property(nonatomic, copy) NSString *testDeviceName;
 @property(nonatomic) BOOL rejectChanges;
 @property(nonatomic) NSUInteger resetCount;
 @property(nonatomic, copy) NSString *testSafetyError;
@@ -29,7 +34,10 @@
 - (NSString *)applicationSafetyError { return self.testSafetyError ?: @""; }
 - (BOOL)running { return self.testRunning; }
 - (BOOL)ownsDefaultOutput { return self.testRunning && self.testOwnership; }
-- (NSString *)deviceName { return @"UI test speakers"; }
+- (BOOL)usesSystemVolume { return self.testLocal; }
+- (BOOL)masterOnly { return self.testMasterOnly; }
+- (BOOL)refreshSystemVolume { return NO; }
+- (NSString *)deviceName { return self.testDeviceName ?: @"UI test speakers"; }
 - (NSArray<NSDictionary *> *)devices { return @[]; }
 - (NSArray<NSDictionary *> *)applications { return self.snapshot ?: @[]; }
 - (void)refreshApplications {}
@@ -40,7 +48,7 @@
     assert(!"UI tests must not start audio.");
     return NO;
 }
-- (void)playFeedback { assert(!"UI tests must not play audio."); }
+- (BOOL)playFeedbackForApplication:(NSString *)identifier { return NO; }
 - (NSDictionary *)diagnostics { return @{}; }
 - (BOOL)changeID:(NSString *)identifier key:(NSString *)key value:(id)value error:(NSError **)error {
     if (self.rejectChanges) {
@@ -85,18 +93,28 @@
 
 @interface UVSettingsController (UIMatrixAccess)
 - (void)applyLocalization;
+- (void)refreshPreferences;
+- (void)loginChanged:(NSSwitch *)sender;
 - (void)resizeForLocalizedContent;
+- (void)switchLabelClicked:(NSClickGestureRecognizer *)sender;
 @end
 
 @interface UVMixerTestSettings : UVSettingsController
+@property(nonatomic) BOOL previewSystemVolume;
+@property(nonatomic) NSUInteger switchActions;
 @end
 @implementation UVMixerTestSettings
+- (void)loginChanged:(NSSwitch *)sender { self.switchActions++; }
+- (void)feedbackChanged:(NSSwitch *)sender { self.switchActions++; }
+- (void)automaticDetectionChanged:(NSSwitch *)sender { self.switchActions++; }
 - (void)refreshPreferences {
     // Layout fixtures never read/register a real login item or request permissions.
     [self setValue:@NO forKey:@"showsLoginDetail"];
     [[self valueForKey:@"loginStatusLabel"] setHidden:YES];
     [[self valueForKey:@"loginSettingsButton"] setHidden:YES];
-    [self updateKeyboardActive:NO needsPermission:YES routeOwned:NO confirmed:NO];
+    [[self valueForKey:@"feedbackSwitch"] setState:NSControlStateValueOn];
+    [[self valueForKey:@"detectionSwitch"] setState:NSControlStateValueOn];
+    [self updateKeyboardActive:NO needsPermission:!self.previewSystemVolume routeOwned:NO confirmed:NO systemVolume:self.previewSystemVolume];
 }
 @end
 
@@ -111,19 +129,61 @@
 }
 @end
 
+@interface UVTestInput : UVInputController
+@property(nonatomic) NSInteger index;
+@property(nonatomic) BOOL testMuted;
+@property(nonatomic) float gain;
+@property(nonatomic) NSUInteger refreshCount;
+@end
+@implementation UVTestInput
+- (NSArray *)devices {
+    if (self.index < 0) return @[];
+    return @[@{@"id":@100, @"uid":@"internal-mic", @"name":@"MacBook Air", @"isBuiltIn":@YES,
+               @"isDefault":@(self.index == 0), @"selectable":@YES},
+             @{@"id":@200, @"uid":@"usb-mic", @"name":@"USB microphone", @"isUSB":@YES,
+               @"isDefault":@(self.index == 1), @"selectable":@YES}];
+}
+- (NSDictionary *)currentDevice { return self.index < 0 ? nil : self.devices[self.index]; }
+- (BOOL)refresh { ++self.refreshCount; return YES; }
+- (BOOL)refreshLevels { return YES; }
+- (float)volume { return self.gain; }
+- (BOOL)muted { return self.testMuted && self.index == 0; }
+- (BOOL)hasVolume { return self.index == 0; }
+- (BOOL)canSetVolume { return self.hasVolume; }
+- (BOOL)hasMute { return self.index == 0; }
+- (BOOL)canSetMute { return self.hasMute; }
+- (BOOL)selectDevice:(NSDictionary *)device {
+    if (![self.devices containsObject:device]) return NO;
+    self.index = [self.devices indexOfObject:device];
+    return YES;
+}
+- (BOOL)setVolume:(float)value forDevice:(NSDictionary *)device {
+    if (![self.currentDevice isEqual:device] || !self.canSetVolume) return NO;
+    self.gain = value;
+    return YES;
+}
+- (BOOL)setMuted:(BOOL)value forDevice:(NSDictionary *)device {
+    if (![self.currentDevice isEqual:device] || !self.canSetMute) return NO;
+    self.testMuted = value;
+    return YES;
+}
+@end
+
 @interface UVMixerTestDelegate : UVAppDelegate
 @property(nonatomic) BOOL testAnimateInterface;
+@property(nonatomic, copy) NSString *chosenUID;
 @end
 @implementation UVMixerTestDelegate
+- (UVInputController *)makeInputController { return [UVTestInput new]; }
 - (BOOL)shouldAnimateInterface { return self.testAnimateInterface; }
 // Never run the production launch path (preferences, audio, keys, status socket).
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {}
 - (void)saveVolumeState {}
 - (void)saveSelectedDevice {}
-- (void)playFeedback {}
 - (void)writeDiagnostics {}
 - (BOOL)automaticDetectionEnabled { return NO; }
 - (void)refreshDevices {}
+- (void)activateDeviceUID:(NSString *)uid { self.chosenUID = uid; }
 - (void)positionPanel {}
 - (void)applicationDidResignActive:(NSNotification *)notification {}
 - (void)windowDidResignKey:(NSNotification *)notification {}
@@ -225,7 +285,7 @@ static void TestFailureAndGesture(UVMixerTestDelegate *app, UVMixerTestAudio *au
     AssertNear(music.slider.doubleValue, 45);
 }
 
-static NSEvent *KeyboardEvent(UVSlider *slider, unichar key, NSEventModifierFlags modifiers) {
+static NSEvent *KeyboardEvent(NSView *slider, unichar key, NSEventModifierFlags modifiers) {
     NSString *characters = [NSString stringWithCharacters:&key length:1];
     return [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:modifiers
                           timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:slider.window.windowNumber
@@ -316,7 +376,7 @@ static void TestScrollAndRouteOwnership(UVMixerTestDelegate *app, UVMixerTestAud
     UVMixerScrollSpy *spy = [[UVMixerScrollSpy alloc] initWithFrame:originalScroll.frame];
     originalScroll.documentView = nil;
     spy.documentView = app.applicationsContent;
-    [app.panelContent replaceSubview:originalScroll with:spy];
+    [app.outputPane replaceSubview:originalScroll with:spy];
     app.applicationsScroll = spy;
     UVApplicationRow *music = app.applicationRows[@"com.apple.Music"];
     [music.slider setUserValue:50];
@@ -381,7 +441,7 @@ static void TestScrollAndRouteOwnership(UVMixerTestDelegate *app, UVMixerTestAud
     [app.feedbackTimer invalidate]; app.feedbackTimer = nil;
     spy.documentView = nil;
     originalScroll.documentView = app.applicationsContent;
-    [app.panelContent replaceSubview:spy with:originalScroll];
+    [app.outputPane replaceSubview:spy with:originalScroll];
     app.applicationsScroll = originalScroll;
     [app updateUI];
     assert(app.volumeSlider.enabled && music.slider.enabled);
@@ -398,7 +458,7 @@ static void AssertAccessible(NSControl *control) {
 }
 
 static void TestAccessibility(UVMixerTestDelegate *app) {
-    for (NSControl *control in @[app.volumeSlider, app.muteButton, app.resetApplicationsButton,
+    for (NSControl *control in @[app.outputButton, app.volumeSlider, app.muteButton, app.resetApplicationsButton,
                                 app.browserVolumeButton, app.settingsButton]) AssertAccessible(control);
     for (UVApplicationRow *row in app.applicationRows.allValues) {
         AssertAccessible(row.slider);
@@ -518,8 +578,8 @@ static void TestResetAndLayout(UVMixerTestDelegate *app, UVMixerTestAudio *audio
     assert(!app.resetApplicationsButton.enabled && !app.errorLabel.hidden);
     assert(!app.applicationRows.count && app.applicationsScroll.hidden);
     assert(audio.applications.count == 9);
-    AssertNear(app.panel.contentView.bounds.size.height, 130);
-    assert(app.masterDivider.hidden && !app.footerDivider.hidden);
+    AssertNear(app.panel.contentView.bounds.size.height, 189);
+    assert(!app.outputPane.hidden && app.inputPane.hidden);
     audio.snapshot = @[];
     [app updateUI];
     assert(app.applicationRows.count == 0 && app.emptyApplicationsLabel.hidden);
@@ -567,14 +627,21 @@ static void TestProductLayout(UVMixerTestDelegate *app) {
     AssertNear(app.panel.contentView.bounds.size.width, 300);
     AssertNear(app.applicationsScroll.frame.size.width, 276);
     assert(app.applicationsScroll.frame.size.height <= 240);
-    AssertDisjointViews(@[app.masterLabel, app.masterValueLabel, app.volumeSlider, app.muteButton,
-                          app.masterDivider, app.errorLabel, app.retryButton, app.applicationsScroll,
-                          app.browserVolumeButton, app.resetApplicationsButton, app.settingsButton,
-                          app.footerDivider, app.mixerHintLabel]);
-    assert([app.masterLabel.toolTip isEqual:@"UI test speakers"]);
+    AssertDisjointViews(@[app.outputButton, app.masterValueLabel, app.volumeSlider, app.muteButton,
+                          app.applicationsTitle, app.errorLabel, app.retryButton, app.applicationsScroll,
+                          app.browserVolumeButton, app.resetApplicationsButton, app.mixerHintLabel]);
+    AssertDisjointViews(@[app.inputTab, app.outputTab, app.systemSettingsButton, app.settingsButton, app.outputPane]);
+    assert([app.outputButton.accessibilityLabel isEqual:UVL(@"输出设备")]);
+    assert([app.outputButton.toolTip isEqual:app.audio.running ? app.audio.deviceName : UVL(@"输出设备")]);
+    assert(app.outputButton.compact && app.outputButton.action == @selector(showOutputMenu:));
+    NSRect text = app.outputButton.titleFrame, arrow = app.outputButton.chevronFrame;
+    AssertNear(NSMidY(text), NSMidY(arrow));
+    AssertNear(NSMidY(app.outputButton.frame), NSMidY(app.masterValueLabel.frame));
+    AssertNear(UVIsRightToLeft() ? NSMinX(text) - NSMaxX(arrow) : NSMinX(arrow) - NSMaxX(text), 8);
+    assert(NSContainsRect(app.outputButton.bounds, arrow) && NSWidth(text) > 0);
     assert([app.applicationsScroll.accessibilityLabel isEqual:UVL(@"应用音量")]);
     assert(!app.browserVolumeButton.title.length && app.browserVolumeButton.image);
-    for (NSTextField *label in @[app.masterLabel, app.masterValueLabel, app.emptyApplicationsLabel, app.mixerHintLabel])
+    for (NSTextField *label in @[app.masterValueLabel, app.emptyApplicationsLabel, app.mixerHintLabel])
         AssertLabelFits(label);
     for (UVApplicationRow *row in app.applicationRows.allValues) {
         AssertDisjointViews(@[row.icon, row.nameLabel, row.valueLabel, row.stateLabel, row.slider, row.muteButton]);
@@ -592,12 +659,26 @@ static void SetVisualScenario(UVMixerTestDelegate *app, UVMixerTestAudio *audio,
     app.applicationActionErrorID = nil;
     app.applicationErrorObservedInBackend = NO;
     audio.testRunning = ![scenario isEqual:@"stopped"];
+    audio.testMasterOnly = [scenario isEqual:@"voice"];
+    BOOL bluetooth = audio.testMasterOnly || [scenario isEqual:@"bluetooth"];
+    audio.testLocal = bluetooth || [scenario isEqual:@"local"] || [scenario isEqual:@"connected"];
+    audio.testDeviceName = bluetooth ? @"AirPods 4" : audio.testLocal ? @"MacBook Air" : nil;
+    NSDictionary *usb = @{@"uid":@"ui-test", @"name":@"UI test speakers", @"isUSB":@YES, @"id":@1};
+    NSDictionary *local = @{@"uid":@"built-in", @"name":@"MacBook Air", @"id":@2,
+                            @"isBuiltIn":@YES, @"isDefault":@(audio.testLocal)};
+    app.knownDevices = [scenario isEqual:@"local"] ? @[local] : @[local, usb];
+    app.selectedUID = audio.testLocal ? @"built-in" : @"ui-test";
+    if (bluetooth) {
+        app.selectedUID = @"airpods";
+        app.knownDevices = @[@{@"uid":@"airpods", @"name":audio.deviceName, @"id":@3, @"isDefault":@YES,
+                                @"isBluetooth":@YES, @"supportsSystemVolume":@YES, @"masterOnly":@(audio.masterOnly)}];
+    }
     audio.muted = [scenario isEqual:@"muted"];
     audio.volume = 0.42f;
     audio.snapshot = @[AppRow(@"com.apple.Music", @"Music", 0.7f, audio.muted, YES),
                        AppRow(@"com.google.Chrome", @"Google Chrome", 0.45f, NO, YES),
                        AppRow(@"com.apple.Safari", @"Safari", 0.8f, YES, NO)];
-    if ([scenario isEqual:@"empty"]) audio.snapshot = @[];
+    if ([scenario isEqual:@"empty"] || audio.masterOnly) audio.snapshot = @[];
     if ([scenario isEqual:@"many"]) {
         NSMutableArray *many = [audio.snapshot mutableCopy];
         for (NSUInteger index = 4; index <= 10; index++) {
@@ -652,11 +733,34 @@ static void TestUnavailableSourceStates(UVMixerTestDelegate *app, UVMixerTestAud
 }
 
 static void TestProductStates(UVMixerTestDelegate *app, UVMixerTestAudio *audio) {
-    for (NSString *scenario in @[@"playing", @"empty", @"many", @"stopped", @"error", @"muted"]) {
+    for (NSString *scenario in @[@"playing", @"empty", @"many", @"stopped", @"error", @"local", @"connected", @"bluetooth", @"voice", @"muted"]) {
         SetVisualScenario(app, audio, scenario);
         TestProductLayout(app);
         TestAccessibility(app);
-        if ([scenario isEqual:@"empty"]) {
+        if (audio.testLocal) {
+            BOOL connected = [scenario isEqual:@"connected"];
+            assert(app.volumeSlider.enabled && app.muteButton.enabled && !app.mediaKeyRouteOwned);
+            if (audio.masterOnly) {
+                assert(!app.applicationRows.count && !app.emptyApplicationsLabel.hidden);
+                assert([app.emptyApplicationsLabel.stringValue isEqual:UVL(@"当前模式仅支持总音量")]);
+            } else assert(app.applicationRows[@"com.apple.Music"].slider.enabled);
+            assert([app.outputButton.title isEqual:audio.deviceName]);
+            assert(app.retryButton.hidden == !connected && app.errorLabel.hidden == !connected);
+            NSMenu *outputs = [app outputMenu];
+            assert(outputs.numberOfItems == (connected ? 2 : 1));
+            assert([outputs itemAtIndex:0].state == NSControlStateValueOn);
+            if (connected) {
+                assert([app.retryButton.title isEqual:UVL(@"启用")]);
+                assert([app.errorLabel.stringValue isEqual:@"UI test speakers"]);
+                assert([outputs itemAtIndex:1].action == @selector(chooseDevice:));
+            }
+            [app mediaKeyPressed:UVMediaKeyUp fine:NO];
+            AssertNear(audio.volume, 0.42);
+            [app.volumeSlider setUserValue:61];
+            AssertNear(audio.volume, 0.61);
+            [app toggleMute:nil];
+            assert(audio.muted && [app.muteButton.accessibilityLabel isEqual:UVL(@"取消静音")]);
+        } else if ([scenario isEqual:@"empty"]) {
             assert(!app.emptyApplicationsLabel.hidden && !app.applicationRows.count);
             assert(app.applicationsScroll.hidden);
             AssertNear(app.applicationsScroll.frame.size.height, 40);
@@ -685,7 +789,7 @@ static void TestProductStates(UVMixerTestDelegate *app, UVMixerTestAudio *audio)
             assert(![FindRow(audio, @"com.google.Chrome")[@"muted"] boolValue]);
         } else {
             assert(app.mixerHintLabel.hidden);
-            AssertNear(app.panel.contentView.bounds.size.height, 262);
+            AssertNear(app.panel.contentView.bounds.size.height, 303);
             for (UVApplicationRow *row in app.applicationRows.allValues) {
                 AssertNear(row.frame.size.height, 48);
                 assert(row.stateLabel.hidden);
@@ -704,6 +808,7 @@ static void TestRuntimeLanguageAndLongNames(UVMixerTestDelegate *app, UVMixerTes
     NSArray *savedSnapshot = audio.snapshot;
     NSString *longName = @"A very long application name — مشغل الموسيقى — 日本語 — 2026";
     audio.snapshot = @[AppRow(@"test.long-name", longName, 1, NO, YES)];
+    audio.testDeviceName = longName;
     [app updateUI];
     UVApplicationRow *original = app.applicationRows[@"test.long-name"];
     for (NSString *code in @[@"en", @"ar", @"fr", language]) {
@@ -714,7 +819,7 @@ static void TestRuntimeLanguageAndLongNames(UVMixerTestDelegate *app, UVMixerTes
         BOOL rtl = [code isEqual:@"ar"];
         assert(app.panelContent.userInterfaceLayoutDirection == (rtl ? NSUserInterfaceLayoutDirectionRightToLeft : NSUserInterfaceLayoutDirectionLeftToRight));
         assert(row.nameLabel.alignment == (rtl ? NSTextAlignmentRight : NSTextAlignmentLeft));
-        assert(app.masterLabel.alignment == (rtl ? NSTextAlignmentRight : NSTextAlignmentLeft));
+        assert((NSMinX(app.outputButton.frame) > NSMinX(app.masterValueLabel.frame)) == rtl);
         assert((NSMinX(row.icon.frame) > NSMinX(row.nameLabel.frame)) == rtl);
         assert((NSMinX(app.browserVolumeButton.frame) > NSMinX(app.settingsButton.frame)) == rtl);
         assert(row.slider.userInterfaceLayoutDirection == NSUserInterfaceLayoutDirectionLeftToRight);
@@ -729,22 +834,260 @@ static void TestRuntimeLanguageAndLongNames(UVMixerTestDelegate *app, UVMixerTes
         assert(NSEqualRects(labelFrame, row.nameLabel.frame));
     }
     audio.snapshot = savedSnapshot;
+    audio.testDeviceName = nil;
     [app updateUI];
+}
+
+@interface UVPickerButton (TestEvents)
+- (BOOL)handleListEvent:(NSEvent *)event;
+@end
+
+static void AssertGlassWindow(NSWindow *window) {
+    assert(!window.opaque && window.hasShadow);
+    NSView *root = window.contentView;
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+    if (@available(macOS 26.0, *)) {
+        assert([root isKindOfClass:NSGlassEffectView.class]);
+        NSView *content = ((NSGlassEffectView *)root).contentView;
+        assert([content isKindOfClass:UVFrostView.class]);
+        assert(NSEqualRects(content.frame, root.bounds));
+        return;
+    }
+#endif
+    assert([root isKindOfClass:NSVisualEffectView.class]);
+    assert(((NSVisualEffectView *)root).blendingMode == NSVisualEffectBlendingModeBehindWindow);
+}
+
+static NSScrollView *PickerScroll(NSView *root) {
+    if ([root isKindOfClass:NSScrollView.class]) return (NSScrollView *)root;
+    for (NSView *child in root.subviews) {
+        NSScrollView *scroll = PickerScroll(child);
+        if (scroll) return scroll;
+    }
+    return nil;
+}
+
+static void TestDevicePicker(UVMixerTestDelegate *app, UVMixerTestAudio *audio) {
+    SetVisualScenario(app, audio, @"connected");
+    UVPickerButton *picker = app.outputButton;
+    NSRect originalFrame = app.panel.frame;
+    [app.panel setFrameOrigin:NSMakePoint(-10000, -10000)];
+    [app setPanelShown:YES animated:NO];
+    AssertGlassWindow(app.panel);
+    NSRect arrow = picker.chevronFrame;
+    [app showOutputMenu:picker];
+    NSPanel *panel = picker.listPanel;
+    assert(panel.visible && panel.parentWindow == app.panel && !panel.keyWindow);
+    AssertGlassWindow(panel);
+    AssertNear(NSMidX(panel.frame), NSMidX(app.panel.frame));
+    assert(NSEqualRects(picker.chevronFrame, arrow));
+    NSScrollView *scroll = PickerScroll(panel.contentView);
+    NSView *list = scroll.documentView;
+    assert(list.subviews.count == 2);
+    NSButton *first = list.subviews.firstObject, *second = list.subviews.lastObject;
+    assert(first.accessibilitySelected && !second.accessibilitySelected);
+    assert(second.subviews.count == 1);
+    NSView *symbol = second.subviews.firstObject;
+    NSPoint icon = NSMakePoint(NSMidX(symbol.frame), NSMidY(symbol.frame));
+    assert([second hitTest:[second convertPoint:icon toView:list]] == second);
+    [app updateUI];
+    assert(panel == picker.listPanel);
+    assert([picker handleListEvent:KeyboardEvent(picker, NSRightArrowFunctionKey, 0)]);
+    assert([picker handleListEvent:KeyboardEvent(picker, NSDownArrowFunctionKey, 0)]);
+    assert([picker handleListEvent:KeyboardEvent(picker, NSCarriageReturnCharacter, 0)]);
+    assert([app.chosenUID isEqual:@"ui-test"] && !picker.listPanel && !panel.visible && !panel.parentWindow);
+    AssertNear(audio.volume, 0.42);
+    app.chosenUID = nil;
+    [app showOutputMenu:picker];
+    assert([picker handleListEvent:KeyboardEvent(picker, 0x1b, 0)]);
+    assert(!picker.listPanel && !app.chosenUID && app.panel.visible);
+    [app showOutputMenu:picker];
+    NSEvent *outside = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSMakePoint(1, 1)
+        modifierFlags:0 timestamp:0 windowNumber:app.panel.windowNumber context:nil eventNumber:1 clickCount:1 pressure:1];
+    assert(![picker handleListEvent:outside] && !picker.listPanel);
+    [app showOutputMenu:picker];
+    app.knownDevices = @[];
+    [app updateUI];
+    assert(!picker.listPanel && !app.chosenUID);
+    [app showOutputMenu:picker];
+    scroll = PickerScroll(picker.listPanel.contentView);
+    list = scroll.documentView;
+    assert(list.subviews.count == 1 && ![(NSButton *)list.subviews.firstObject isEnabled]);
+    [app setPanelShown:NO animated:NO];
+    assert(!picker.listPanel);
+    [app.panel setFrame:originalFrame display:NO];
+    SetVisualScenario(app, audio, @"playing");
+}
+
+static void TestInputPane(UVMixerTestDelegate *app, UVMixerTestAudio *audio) {
+    UVInputPane *pane = app.inputPane;
+    UVTestInput *input = (UVTestInput *)pane.controller;
+    float initial = audio.volume;
+    BOOL muted = audio.muted;
+    assert(input.refreshCount == 0 && pane.hidden);
+    for (NSButton *button in @[app.inputTab, app.outputTab, app.systemSettingsButton]) {
+        AssertAccessible(button);
+        if (button.title.length) assert([button.title sizeWithAttributes:@{NSFontAttributeName:button.font}].width < NSWidth(button.bounds) - 30);
+    }
+    [app changeMode:app.inputTab];
+    assert(input.refreshCount && !pane.hidden && app.outputPane.hidden);
+    assert(app.inputTab.state == NSControlStateValueOn && app.outputTab.state == NSControlStateValueOff);
+    AssertDisjointViews(@[app.inputTab, app.outputTab, app.systemSettingsButton, app.settingsButton, pane]);
+    AssertDisjointViews(pane.subviews);
+    AssertLabelFits(pane.hint);
+    AssertLabelFits(pane.valueLabel);
+    for (NSControl *control in @[pane.picker, pane.level, pane.mute]) AssertAccessible(control);
+    assert([pane.picker.title isEqual:@"MacBook Air"]);
+    [pane.mute sendAction:pane.mute.action to:pane.mute.target];
+    [pane.level setUserValue:57];
+    AssertNear(input.volume, 0.57);
+    assert(input.muted && [pane.mute.accessibilityLabel isEqual:UVL(@"取消输入静音")]);
+    [pane.picker sendAction:pane.picker.action to:pane.picker.target];
+    assert(pane.picker.listPanel);
+    [pane.picker handleListEvent:KeyboardEvent(pane.picker, NSDownArrowFunctionKey, 0)];
+    [pane.picker handleListEvent:KeyboardEvent(pane.picker, NSCarriageReturnCharacter, 0)];
+    assert(!pane.picker.listPanel && input.index == 1);
+    assert(!pane.level.enabled && !pane.mute.enabled && [pane.valueLabel.stringValue isEqual:@"—"]);
+    input.index = 0;
+    [pane refreshDevices:YES];
+    pane.level.trackingGesture = YES;
+    input.index = 1;
+    [pane.level setUserValue:88];
+    AssertNear(input.gain, 0.57);
+    assert([pane.hint.stringValue isEqual:UVL(@"无法调节输入音量")]);
+    pane.level.trackingGesture = NO;
+    input.index = -1;
+    [pane refreshDevices:YES];
+    assert(!pane.picker.enabled && !pane.level.enabled && !pane.mute.enabled);
+    assert([pane.hint.stringValue isEqual:UVL(@"未找到输入设备")]);
+    input.index = 0;
+    input.testMuted = NO;
+    [pane refreshDevices:YES];
+    assert([pane.hint.stringValue containsString:UVL(@"默认输入")]);
+    AssertGlassWindow(app.panel);
+    assert(NSEqualRects(app.panelContent.lens.frame, NSInsetRect(app.inputTab.frame, -2, -2)));
+    [app changeMode:app.outputTab];
+    assert(pane.hidden && !app.outputPane.hidden);
+    assert(NSEqualRects(app.panelContent.lens.frame, NSInsetRect(app.outputTab.frame, -2, -2)));
+    AssertNear(initial, audio.volume);
+    assert(muted == audio.muted);
+}
+
+// Simulate the stale signing identity left by an upgrade, without touching
+// a real login registration or invoking System Settings in the test suite.
+@interface UVFakeLoginService : NSObject
+@property(atomic) SMAppServiceStatus status;
+@property(atomic) SMAppServiceStatus next;
+@property(atomic) NSUInteger attempts;
+@property(atomic) NSInteger failure;
+@end
+@implementation UVFakeLoginService
+- (BOOL)registerAndReturnError:(NSError **)error {
+    self.attempts++;
+    self.status = self.next;
+    if (self.failure) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:self.failure userInfo:nil];
+    return !self.failure;
+}
+- (BOOL)unregisterAndReturnError:(NSError **)error { return [self registerAndReturnError:error]; }
+@end
+
+@interface UVLoginFixture : UVSettingsController
+@property(nonatomic) UVFakeLoginService *fake;
+@property(nonatomic) BOOL temporary;
+@end
+@implementation UVLoginFixture
+- (SMAppService *)mainLoginService {
+    self.fake = [UVFakeLoginService new];
+    return (SMAppService *)self.fake;
+}
+- (BOOL)runsFromTemporaryLocation { return self.temporary; }
+@end
+
+static void ChangeLogin(UVLoginFixture *settings, BOOL enable) {
+    NSSwitch *toggle = [settings valueForKey:@"loginSwitch"];
+    toggle.state = enable ? NSControlStateValueOn : NSControlStateValueOff;
+    [settings loginChanged:toggle];
+    if (!toggle.enabled) [settings loginChanged:toggle]; // ignore double clicks
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:3];
+    while (!toggle.enabled && deadline.timeIntervalSinceNow > 0)
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
+    assert(toggle.enabled);
+}
+
+static void TestLoginRecovery(void) {
+    UVLoginFixture *settings = [UVLoginFixture new];
+    NSSwitch *toggle = [settings valueForKey:@"loginSwitch"];
+    NSButton *open = [settings valueForKey:@"loginSettingsButton"];
+    NSTextField *detail = [settings valueForKey:@"loginStatusLabel"];
+    UVFakeLoginService *service = settings.fake;
+    service.status = SMAppServiceStatusNotFound;
+    [settings refreshPreferences];
+    assert(service && !service.attempts && detail.hidden && !toggle.state);
+    settings.temporary = YES;
+    ChangeLogin(settings, YES);
+    assert(!service.attempts && !detail.hidden && open.hidden && !toggle.state);
+    settings.temporary = NO;
+    service.failure = EPERM;
+    service.next = SMAppServiceStatusNotFound;
+    ChangeLogin(settings, YES);
+    assert(service.attempts == 1 && !toggle.state && !open.hidden && !detail.hidden);
+    assert([detail.stringValue containsString:@"Volo"] && detail.toolTip.length);
+    AssertDisjointViews([[settings valueForKey:@"surface"] subviews]);
+    service.status = SMAppServiceStatusEnabled;
+    [settings refreshPreferences];
+    assert(toggle.state && detail.hidden && open.hidden && service.attempts == 1);
+    service.next = SMAppServiceStatusEnabled;
+    ChangeLogin(settings, NO);
+    assert(toggle.state && !detail.hidden && !open.hidden);
+    service.failure = 0;
+    service.next = SMAppServiceStatusNotRegistered;
+    ChangeLogin(settings, NO);
+    assert(!toggle.state && detail.hidden);
+    service.next = SMAppServiceStatusRequiresApproval;
+    ChangeLogin(settings, YES);
+    assert(toggle.state && !detail.hidden && !open.hidden);
+    service.status = SMAppServiceStatusNotRegistered;
+    service.next = SMAppServiceStatusEnabled;
+    service.failure = kSMErrorAlreadyRegistered;
+    ChangeLogin(settings, YES);
+    assert(service.attempts == 5 && toggle.state && detail.hidden && open.hidden);
+    [settings.window close];
 }
 
 static void TestSettingsLocalizedLayout(void) {
     UVMixerTestSettings *settings = [UVMixerTestSettings new];
-    NSView *content = settings.window.contentView;
+    NSView *content = [settings valueForKey:@"surface"];
+    NSWindow *window = settings.window;
+    assert(window.styleMask & NSWindowStyleMaskFullSizeContentView);
+    assert(window.titlebarAppearsTransparent);
+    AssertGlassWindow(window);
+    AssertNear(NSHeight(content.bounds), NSHeight(window.frame));
+    NSSwitch *feedback = [settings valueForKey:@"feedbackSwitch"];
+    NSSwitch *detection = [settings valueForKey:@"detectionSwitch"];
+    NSView *feedbackLabel = [settings valueForKey:@"feedbackLabel"];
+    BOOL previous = detection.state;
+    [detection performClick:nil];
+    assert(settings.switchActions == 1 && detection.state != previous);
+    [settings switchLabelClicked:(NSClickGestureRecognizer *)[[settings valueForKey:@"detectionLabel"] gestureRecognizers].firstObject];
+    assert(settings.switchActions == 2 && detection.state == previous);
     NSButton *retry = [settings valueForKey:@"keyboardPermissionButton"];
     NSTextField *status = [settings valueForKey:@"keyboardStatusLabel"];
     assert([retry.title isEqual:UVL(@"授权…")] && !retry.hidden);
-    [settings updateKeyboardActive:NO needsPermission:NO routeOwned:NO confirmed:NO];
+    assert(!feedback.hidden && feedback.enabled);
+    [settings updateKeyboardActive:NO needsPermission:NO routeOwned:NO confirmed:NO systemVolume:YES];
+    assert(retry.hidden && [status.stringValue isEqual:UVL(@"由 macOS 控制")]);
+    assert(!feedback.hidden && feedback.enabled);
+    [settings switchLabelClicked:(NSClickGestureRecognizer *)feedbackLabel.gestureRecognizers.firstObject];
+    assert(settings.switchActions == 3 && feedback.state == NSControlStateValueOff);
+    AssertDisjointViews(content.subviews);
+    [settings updateKeyboardActive:NO needsPermission:NO routeOwned:NO confirmed:NO systemVolume:NO];
     assert(retry.hidden && [status.stringValue isEqual:UVL(@"启用音量控制后可调节")]);
-    [settings updateKeyboardActive:YES needsPermission:NO routeOwned:YES confirmed:YES];
+    assert(!feedback.hidden && feedback.enabled);
+    [settings updateKeyboardActive:YES needsPermission:NO routeOwned:YES confirmed:YES systemVolume:NO];
     assert(!retry.hidden && [status.stringValue isEqual:UVL(@"已收到音量键")]);
-    [settings updateKeyboardActive:YES needsPermission:YES routeOwned:YES confirmed:YES];
+    [settings updateKeyboardActive:YES needsPermission:YES routeOwned:YES confirmed:YES systemVolume:NO];
     assert([status.stringValue isEqual:UVL(@"需要系统授权")]);
-    [settings updateKeyboardActive:YES needsPermission:NO routeOwned:YES confirmed:NO];
+    [settings updateKeyboardActive:YES needsPermission:NO routeOwned:YES confirmed:NO systemVolume:NO];
     assert(!retry.hidden && [retry.title isEqual:UVL(@"重试")]);
     assert([status.stringValue isEqual:UVL(@"按音量键测试")]);
     for (NSNumber *detail in @[@NO, @YES]) {
@@ -753,11 +1096,15 @@ static void TestSettingsLocalizedLayout(void) {
         loginStatus.stringValue = UVL(@"待系统允许，尚未生效");
         loginStatus.hidden = !detail.boolValue;
         [[settings valueForKey:@"loginSettingsButton"] setHidden:!detail.boolValue];
-        NSLayoutConstraint *top = [settings valueForKey:@"feedbackTop"];
-        top.constant = detail.boolValue ? 56 : 24;
         [settings resizeForLocalizedContent];
         [content layoutSubtreeIfNeeded];
+        AssertNear(NSHeight(content.bounds), NSHeight(window.frame));
         AssertDisjointViews(content.subviews);
+        for (NSView *row in content.subviews) {
+            if (row.hidden) continue;
+            NSRect frameInWindow = [content convertRect:row.frame toView:nil];
+            assert(NSContainsRect(window.contentLayoutRect, frameInWindow));
+        }
         for (NSView *view in content.subviews) {
             if (view.hidden) continue;
             if ([view isKindOfClass:NSButton.class]) {
@@ -783,7 +1130,29 @@ static void TestSettingsLocalizedLayout(void) {
         NSView *loginLabel = [settings valueForKey:@"loginLabel"];
         assert((NSMinX(loginSwitch.frame) < NSMinX(loginLabel.frame)) == UVIsRightToLeft());
     }
+    UVPickerButton *picker = [settings valueForKey:@"languagePicker"];
+    AssertNear(NSMidY(picker.titleFrame), NSMidY(picker.chevronFrame));
+    assert(!picker.compact && !NSIntersectsRect(picker.titleFrame, picker.chevronFrame));
+    [picker sendAction:picker.action to:picker.target];
+    NSScrollView *scroll = PickerScroll(picker.listPanel.contentView);
+    NSView *list = scroll.documentView;
+    assert(list.subviews.count == UVAvailableLanguages().count + 1);
+    assert(NSHeight(list.bounds) > NSHeight(scroll.bounds));
+    assert([picker handleListEvent:KeyboardEvent(picker, NSEndFunctionKey, 0)]);
+    assert(NSMaxY(list.visibleRect) >= NSMaxY(list.bounds) - 1);
+    assert([picker handleListEvent:KeyboardEvent(picker, NSHomeFunctionKey, 0)]);
+    AssertNear(NSMinY(list.visibleRect), 0);
+    [picker sendAction:picker.action to:picker.target];
+    assert(!picker.listPanel);
     NSString *originalLanguage = UVCurrentLanguage();
+    SetTestLanguage(@"");
+    assert([picker.title isEqual:UVL(@"跟随系统")]);
+    NSString *system = UVCurrentLanguage();
+    SetTestLanguage(system);
+    assert(![picker.title isEqual:UVL(@"跟随系统")]);
+    assert([picker.accessibilityValue isEqual:picker.title]);
+    SetTestLanguage(@"");
+    assert([picker.title isEqual:UVL(@"跟随系统")]);
     for (NSString *language in @[@"en", @"ar", originalLanguage]) {
         SetTestLanguage(language); // The real language-change observer updates the same window.
         [content layoutSubtreeIfNeeded];
@@ -792,7 +1161,18 @@ static void TestSettingsLocalizedLayout(void) {
         assert((NSMinX(loginSwitch.frame) < NSMinX(loginLabel.frame)) == UVIsRightToLeft());
         AssertDisjointViews(content.subviews);
     }
-    [settings.window close];
+    // Exercise AppKit's real window lifecycle offscreen. A dismissed window
+    // must never retain a child panel or a monitor that swallows keystrokes.
+    [window setFrameOrigin:NSMakePoint(-10000, -10000)];
+    [window orderFront:nil];
+    [picker sendAction:picker.action to:picker.target];
+    assert(picker.listPanel && window.visible);
+    assert([window performKeyEquivalent:KeyboardEvent(picker, 'w', NSEventModifierFlagCommand)]);
+    assert(!picker.listPanel && !window.visible);
+    [window orderFront:nil];
+    [window cancelOperation:nil];
+    assert(!window.visible);
+    [window close];
 }
 
 static void DrainUIFor(NSTimeInterval duration) {
@@ -842,6 +1222,23 @@ static void TestPanelAnimationCancellation(UVMixerTestDelegate *app, UVMixerTest
     [app setPanelShown:YES];
     assert(app.panelAnimationGeneration > generation && app.panelWantedVisible && app.panel.visible);
     WaitForPanelState(app, YES);
+    // An interrupting click and a subsequent keyboard switch must both
+    // leave the selection under the active button, even after the fade ends.
+    [app changeMode:app.inputTab];
+    DrainUIFor(0.03);
+    [app changeMode:app.outputTab];
+    DrainUIFor(0.25);
+    NSRect outputSelection = NSInsetRect(app.outputTab.frame, -2, -2);
+    assert(NSEqualRects(app.panelContent.lens.frame, outputSelection));
+    [app changeMode:app.inputTab];
+    DrainUIFor(0.03);
+    app.testAnimateInterface = NO;
+    [app changeMode:app.outputTab];
+    assert(NSEqualRects(app.panelContent.lens.frame, outputSelection));
+    DrainUIFor(0.25);
+    assert(NSEqualRects(app.panelContent.lens.frame, outputSelection));
+    assert(!app.showingInput && !app.outputPane.hidden);
+    app.testAnimateInterface = YES;
     [app closePanel];
     assert(!app.panelWantedVisible && app.panelClosing);
     WaitForPanelState(app, NO);
@@ -944,11 +1341,10 @@ static void RemoveClickMonitors(UVMixerTestDelegate *app) {
     app.globalClickMonitor = nil;
 }
 
-static BOOL WriteNativeScreenshot(UVMixerTestDelegate *app, NSString *path) {
-    NSView *content = app.panel.contentView;
-    [app updateUI];
+static BOOL WriteNativeScreenshot(NSWindow *window, NSString *path) {
+    NSView *content = window.contentView;
     [content layoutSubtreeIfNeeded];
-    [app.panel display];
+    [window display];
     NSBitmapImageRep *bitmap = [content bitmapImageRepForCachingDisplayInRect:content.bounds];
     [content cacheDisplayInRect:content.bounds toBitmapImageRep:bitmap];
     NSData *png = [bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
@@ -974,6 +1370,7 @@ int main(int argc, const char *argv[]) {
     @autoreleasepool {
         BOOL show = NO;
         BOOL skipMotion = NO;
+        BOOL glassPreview = NO;
         NSString *screenshotPath = nil;
         NSString *language = @"en";
         NSString *appearance = @"light";
@@ -982,18 +1379,20 @@ int main(int argc, const char *argv[]) {
             NSString *argument = [NSString stringWithUTF8String:argv[index]];
             if ([argument isEqual:@"--show"]) show = YES;
             else if ([argument isEqual:@"--skip-motion"]) skipMotion = YES;
-            else if ([argument isEqual:@"--screenshot"] && index + 1 < argc)
+            else if (([argument isEqual:@"--screenshot"] || [argument isEqual:@"--glass-preview"]) && index + 1 < argc) {
+                glassPreview = [argument isEqual:@"--glass-preview"];
                 screenshotPath = [NSString stringWithUTF8String:argv[++index]];
+            }
             else if ([argument isEqual:@"--language"] && index + 1 < argc)
                 language = [NSString stringWithUTF8String:argv[++index]];
             else if ([argument isEqual:@"--appearance"] && index + 1 < argc)
                 appearance = [NSString stringWithUTF8String:argv[++index]];
             else if ([argument isEqual:@"--scenario"] && index + 1 < argc)
                 scenario = [NSString stringWithUTF8String:argv[++index]];
-            else { fprintf(stderr, "Usage: MixerUIState [--show] [--language en|zh-Hans|…] [--appearance light|dark] [--scenario playing|empty|many|stopped|error|muted] [--screenshot /path/to/mixer.png]\n"); return 2; }
+            else { fprintf(stderr, "Usage: MixerUIState [--show] [--language en|zh-Hans|…] [--appearance light|dark] [--scenario playing|empty|many|stopped|error|local|connected|bluetooth|voice|muted|input|settings|settings-permission] [--screenshot|--glass-preview /path/to/mixer.png]\n"); return 2; }
         }
         if (![@[@"light", @"dark"] containsObject:appearance] ||
-            ![@[@"playing", @"empty", @"many", @"stopped", @"error", @"muted"] containsObject:scenario] ||
+            ![@[@"playing", @"empty", @"many", @"stopped", @"error", @"local", @"connected", @"bluetooth", @"voice", @"muted", @"input", @"settings", @"settings-permission"] containsObject:scenario] ||
             ![[UVAvailableLanguages() valueForKey:@"code"] containsObject:language]) {
             fprintf(stderr, "Unknown language, appearance, or scenario.\n");
             return 2;
@@ -1025,26 +1424,37 @@ int main(int argc, const char *argv[]) {
         TestProductStates(app, audio);
         TestUnavailableSourceStates(app, audio);
         TestRuntimeLanguageAndLongNames(app, audio);
+        TestDevicePicker(app, audio);
+        TestInputPane(app, audio);
         TestSettingsLocalizedLayout();
         TestMotionPolicy();
-        if (!skipMotion) TestPanelAnimationCancellation(app, audio);
+        if (!skipMotion) { TestLoginRecovery(); TestPanelAnimationCancellation(app, audio); }
         NSString *effectiveAppearance = [app.panel.effectiveAppearance bestMatchFromAppearancesWithNames:
             @[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
         assert([effectiveAppearance isEqual:[appearance isEqual:@"dark"] ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua]);
         assert([UVCurrentLanguage() isEqual:language]);
-        printf("Mixer UI state [%s, %s]: passed (independent actions, failure rollback, stable rows, gestures, keyboard, scroll, ownership, accessibility, reset, layout, standby, motion policy).\n", language.UTF8String, appearance.UTF8String);
+        printf("Mixer UI state [%s, %s]: passed (independent actions, failure rollback, stable rows, gestures, keyboard, scroll, ownership, accessibility, reset, layout, standby, custom pickers, input pane, settings window, motion policy).\n", language.UTF8String, appearance.UTF8String);
         fflush(stdout);
         if (show || screenshotPath.length) {
             SetVisualScenario(app, audio, scenario);
-            app.panel.title = @"USB Volume Mixer · UI test";
-            [app.panel center];
+            if ([scenario isEqual:@"input"]) [app changeMode:app.inputTab];
+            app.panel.title = @"Volo Mixer · UI test";
+            NSWindow *window = app.panel;
+            if ([scenario hasPrefix:@"settings"]) {
+                UVMixerTestSettings *settings = [UVMixerTestSettings new];
+                app.settingsController = settings;
+                settings.previewSystemVolume = [scenario isEqual:@"settings"];
+                [settings refreshPreferences];
+                window = settings.window;
+            }
+            [window center];
             [NSApp activateIgnoringOtherApps:YES];
-            [app.panel makeKeyAndOrderFront:nil];
-            [app.panel makeFirstResponder:app.volumeSlider];
+            [window makeKeyAndOrderFront:nil];
+            if (window == app.panel) [window makeFirstResponder:app.showingInput ? app.inputPane.level : app.volumeSlider];
             // A normal application menu makes the visual fixture easy to quit.
             NSMenu *menu = [NSMenu new];
             NSMenuItem *root = [NSMenuItem new];
-            NSMenu *testMenu = [[NSMenu alloc] initWithTitle:@"USB Volume UI Test"];
+            NSMenu *testMenu = [[NSMenu alloc] initWithTitle:@"Volo UI Test"];
             [testMenu addItemWithTitle:@"Quit UI Test" action:@selector(terminate:) keyEquivalent:@"q"];
             root.submenu = testMenu;
             [menu addItem:root];
@@ -1058,12 +1468,20 @@ int main(int argc, const char *argv[]) {
                 // activation events, and make this panel key before exporting.
                 [NSTimer scheduledTimerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *timer) {
                     attempts++;
-                    if (NSApp.active && app.panel.keyWindow) activeTicks++;
+                    if (NSApp.active && window.keyWindow) activeTicks++;
                     else activeTicks = 0;
                     if (activeTicks >= 2) {
                         [timer invalidate];
-                        screenshotWritten = WriteNativeScreenshot(app, screenshotPath);
-                        if (!show) StopScreenshotRunLoop();
+                        if (glassPreview) {
+                            UVStartGlassPreview(window, screenshotPath, ^(BOOL ok) {
+                                screenshotWritten = ok;
+                                if (ok) printf("WindowServer glass preview: %s\n", screenshotPath.UTF8String);
+                                if (!show) StopScreenshotRunLoop();
+                            });
+                        } else {
+                            screenshotWritten = WriteNativeScreenshot(window, screenshotPath);
+                            if (!show) StopScreenshotRunLoop();
+                        }
                     } else if (attempts >= 40) {
                         [timer invalidate];
                         fprintf(stderr, "Screenshot failed: UI fixture did not become active with a key panel.\n");
@@ -1073,7 +1491,7 @@ int main(int argc, const char *argv[]) {
             }
             dispatch_async(dispatch_get_main_queue(), ^{
                 [NSApp activateIgnoringOtherApps:YES];
-                [app.panel makeKeyAndOrderFront:nil];
+                [window makeKeyAndOrderFront:nil];
             });
             [NSApp run];
             if (screenshotPath.length && !screenshotWritten) return 1;

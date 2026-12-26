@@ -25,6 +25,20 @@ info = plistlib.loads((ROOT / 'Info.plist').read_bytes())
 version = info['CFBundleShortVersionString']
 manifest = load_json(ROOT / 'BrowserExtension/manifest.json')
 assert manifest['version'] == version, 'Native and browser versions must match'
+# Check each icon at the size where Finder, the site or the toolbar will use it.
+def check_icon(path, size):
+    png = path.read_bytes()
+    assert png[:8] == b'\x89PNG\r\n\x1a\n' and png[12:16] == b'IHDR', path
+    assert png[16:24] == size.to_bytes(4, 'big') * 2, f'Wrong icon size: {path}'
+
+check_icon(ROOT / 'Resources/AppIcon.png', 1024)
+check_icon(ROOT / 'docs/assets/app-icon.png', 256)
+icons = manifest['icons']
+assert set(icons) == {'16', '32', '48', '128'}
+for size, filename in icons.items():
+    check_icon(ROOT / 'BrowserExtension' / filename, int(size))
+icns = (ROOT / 'Resources' / info['CFBundleIconFile']).with_suffix('.icns').read_bytes()
+assert icns[:4] == b'icns' and int.from_bytes(icns[4:8], 'big') == len(icns)
 languages = set(info['CFBundleLocalizations'])
 website_files = list((ROOT / 'docs/locales').glob('*.json'))
 assert {path.stem for path in website_files} == languages
@@ -52,6 +66,11 @@ for relative in ['docs/index.html', 'README.md', 'README.zh-CN.md', 'CONTRIBUTIN
     content = path.read_text()
     parsed = Links(); parsed.feed(content)
     links = parsed.links + re.findall(r'(?<!!)\[[^\]]+\]\(([^)]+)\)', content)
+    if relative in ('docs/index.html', 'README.md', 'README.zh-CN.md'):
+        prefix = f'https://github.com/imboni/usb-volume/releases/download/v{version}/'
+        expected = {prefix + name for name in (f'Volo-{version}-arm64.zip',
+                    f'Volo-BrowserExtension-{version}.zip', 'SHA256SUMS.txt')}
+        assert expected.issubset(links), f'Missing release assets in {relative}: {expected - set(links)}'
     for link in links:
         url = urlsplit(link)
         if '/releases/download/' in link or '/releases/tag/' in link:
@@ -98,6 +117,7 @@ if args.app:
     files = {p.name: p for p in extension.iterdir() if p.suffix in {'.js', '.html', '.css'} or
              p.name in {'manifest.json', 'README.md'}}
     files.update({str(p.relative_to(extension)): p for p in extension.glob('_locales/*/messages.json')})
+    files.update({name: extension / name for name in icons.values()})
     files['LICENSE'] = ROOT / 'LICENSE'
     shipped = resources / 'BrowserExtension'
     actual = {str(p.relative_to(shipped)) for p in shipped.rglob('*') if p.is_file()}

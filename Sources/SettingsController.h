@@ -9,7 +9,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (instancetype)init;
 - (void)show;
 - (void)updateKeyboardActive:(BOOL)active needsPermission:(BOOL)needsPermission
-                  routeOwned:(BOOL)routeOwned confirmed:(BOOL)confirmed;
+                  routeOwned:(BOOL)routeOwned confirmed:(BOOL)confirmed systemVolume:(BOOL)systemVolume;
 - (void)showAbout;
 @end
 

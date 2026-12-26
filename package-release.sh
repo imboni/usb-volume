@@ -10,13 +10,13 @@ if [[ "$(uname -m)" != arm64 ]]; then
 fi
 python3 Tests/ReleaseResources.py
 bash build.sh "$release_root"
-app="$release_root/USB 音量.app"
-test "$(lipo -archs "$app/Contents/MacOS/USBVolume")" = arm64
+app="$release_root/Volo.app"
+test "$(lipo -archs "$app/Contents/MacOS/Volo")" = arm64
 codesign --verify --strict "$app"
 python3 Tests/ReleaseResources.py --app "$app"
 mkdir -p "$release_root/artifacts"
-app_zip="USBVolume-$version-arm64.zip"
-extension_zip="USBVolume-BrowserExtension-$version.zip"
+app_zip="Volo-$version-arm64.zip"
+extension_zip="Volo-BrowserExtension-$version.zip"
 rm -f "$release_root/artifacts/$app_zip" "$release_root/artifacts/$extension_zip"
 ditto -c -k --sequesterRsrc --keepParent "$app" "$release_root/artifacts/$app_zip"
 ditto --norsrc -c -k --keepParent "$app/Contents/Resources/BrowserExtension" "$release_root/artifacts/$extension_zip"

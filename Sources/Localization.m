@@ -4,6 +4,7 @@
 NSString *const UVLanguageDidChangeNotification = @"UVLanguageDidChange";
 static NSString *const UVLanguagePreference = @"USBVolume.language";
 static NSString *UVResolvedLanguage;
+static NSString *UVSelectedLanguage;
 
 NSArray<NSDictionary<NSString *, NSString *> *> *UVAvailableLanguages(void) {
     static NSArray *languages;
@@ -49,7 +50,10 @@ NSString *UVResolveLanguage(NSString *override, NSArray<NSString *> *preferredLa
 }
 
 NSString *UVCurrentLanguage(void) {
-    if (!UVResolvedLanguage) UVResolvedLanguage = UVResolveLanguage(UVLanguageOverride(), NSLocale.preferredLanguages);
+    if (!UVResolvedLanguage) {
+        UVSelectedLanguage = UVLanguageOverride();
+        UVResolvedLanguage = UVResolveLanguage(UVSelectedLanguage, NSLocale.preferredLanguages);
+    }
     return UVResolvedLanguage;
 }
 
@@ -99,8 +103,11 @@ NSString *UVIsolateText(NSString *text) {
 
 void UVRefreshLanguage(void) {
     NSString *old = UVCurrentLanguage();
-    NSString *current = UVResolveLanguage(UVLanguageOverride(), NSLocale.preferredLanguages);
-    if ([old isEqualToString:current]) return;
+    NSString *selected = UVLanguageOverride();
+    NSString *current = UVResolveLanguage(selected, NSLocale.preferredLanguages);
+    // System Default and a matching explicit language have different checkmarks.
+    if ([old isEqualToString:current] && [UVSelectedLanguage isEqualToString:selected]) return;
+    UVSelectedLanguage = selected;
     UVResolvedLanguage = current;
     [NSNotificationCenter.defaultCenter postNotificationName:UVLanguageDidChangeNotification object:nil];
 }

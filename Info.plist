@@ -5,17 +5,17 @@
 	<key>CFBundleIdentifier</key>
 	<string>local.lee.USBVolume</string>
 	<key>CFBundleName</key>
-	<string>USB 音量</string>
+	<string>Volo</string>
 	<key>CFBundleDisplayName</key>
-	<string>USB 音量</string>
+	<string>Volo</string>
 	<key>CFBundleExecutable</key>
-	<string>USBVolume</string>
+	<string>Volo</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleVersion</key>
-	<string>6</string>
+	<string>14</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.3.0</string>
+	<string>0.5.0</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleLocalizations</key>
@@ -34,10 +34,10 @@
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSAudioCaptureUsageDescription</key>
-	<string>USB 音量需要读取系统播放的声音，在本机调节音量后发送给 USB 音箱。不会录制、保存或上传音频。</string>
+	<string>Volo 需要访问系统音频，以调节设备或各应用的音量。音频仅在本机处理，不会保存或上传。</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>NSHumanReadableCopyright</key>
-	<string>USB 音量 · 本机音频控制</string>
+	<string>Volo · Local audio control</string>
 </dict>
 </plist>

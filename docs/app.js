@@ -34,7 +34,7 @@
 
   async function loadMessages(language) {
     if (language === "en") return english;
-    const response = await fetch("./locales/" + language + ".json");
+    const response = await fetch("./locales/" + language + ".json", { cache: "no-cache" });
     if (!response.ok) throw new Error("Language unavailable");
     const messages = await response.json();
     // Reject incomplete or outdated catalogs before changing any visible text.

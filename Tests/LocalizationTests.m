@@ -12,6 +12,10 @@ int main(void) {
         assert([UVResolveLanguage(@"", @[@"xx-YY"]) isEqualToString:@"en"]);
         assert([UVStringForLanguage(@"设置", @"de") isEqualToString:@"Einstellungen"]);
         assert([UVStringForLanguage(@"设置", @"unknown") isEqualToString:@"Settings"]);
+        assert([UVStringForLanguage(@"关于 USB 音量", @"zh-Hans") containsString:@"Volo"]);
+        assert([UVStringForLanguage(@"退出 USB 音量", @"zh-Hant") containsString:@"Volo"]);
+        assert([UVStringForLanguage(@"Volo", @"en") isEqualToString:@"Volo"]);
+        assert([UVStringForLanguage(@"输入设备", @"unknown") isEqualToString:@"Input device"]);
         assert([UVStringForLanguage(@"missing-key", @"de") isEqualToString:@"missing-key"]);
         // Keep preference changes in this test process's volatile argument domain.
         [NSUserDefaults.standardUserDefaults setVolatileDomain:@{@"USBVolume.language":@"ar"} forName:NSArgumentDomain];

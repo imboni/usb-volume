@@ -201,6 +201,12 @@ static void testUnalignedAndEmptyBuffers(void) {
 static void testFeedbackWindowAndCoalescing(void) {
     enum { frames = 4800, toneFrames = 3840 };
     float input[2 * frames] = {0}, output[2 * frames];
+    float samples[toneFrames];
+    assert(!VDGenerateFeedback(NAN, NULL, 0));
+    assert(VDGenerateFeedback(48000, NULL, 0) == toneFrames);
+    samples[0] = 1;
+    assert(!VDGenerateFeedback(48000, samples, toneFrames - 1) && samples[0] == 1);
+    assert(VDGenerateFeedback(48000, samples, toneFrames) == toneFrames);
     AudioBufferList in = interleaved(input, frames);
     AudioBufferList out = interleaved(output, frames);
     VDState *state = VDCreate(48000, 1.0f);
@@ -214,6 +220,7 @@ static void testFeedbackWindowAndCoalescing(void) {
     for (unsigned frame = 0; frame < frames; ++frame) {
         assert(isfinite(output[2 * frame]));
         assert(output[2 * frame] == output[2 * frame + 1]);
+        if (frame < toneFrames) assert(output[2 * frame] == samples[frame]);
         peak = fmaxf(peak, fabsf(output[2 * frame]));
         if (frame >= toneFrames - 1) assert(output[2 * frame] == 0.0f);
     }

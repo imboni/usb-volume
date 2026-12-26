@@ -114,10 +114,32 @@ static void VDAdvanceSilentFrames(VDState *state, uint32_t frames) {
     }
 }
 
-VDState *VDCreate(double sampleRate, float initialGain) {
-    if (!isfinite(sampleRate) || sampleRate < 1.0 || sampleRate > 768000.0)
-        return NULL;
+uint32_t VDGenerateFeedback(double sampleRate, float *samples, uint32_t capacity) {
+    if (!isfinite(sampleRate) || sampleRate < 1.0 || sampleRate > 768000.0) return 0;
     const uint32_t feedbackFrames = (uint32_t)fmax(2.0, round(sampleRate * 0.080));
+    if (!samples) return feedbackFrames;
+    if (capacity < feedbackFrames) return 0;
+    samples[0] = samples[feedbackFrames - 1] = 0;
+    const double pi = acos(-1.0);
+    const double attackFrames = fmax(1.0, round(sampleRate * 0.004));
+    /* A rounded 4 ms attack and smoothly decaying tail avoid clicks. Keeping
+     * this table in the state avoids transcendental work in the I/O callback. */
+    for (uint32_t frame = 1; frame + 1 < feedbackFrames; ++frame) {
+        const double phase = (double)frame / sampleRate;
+        const double attack = 0.5 - 0.5 * cos(pi * fmin(1.0, frame / attackFrames));
+        const double progress = (double)frame / (feedbackFrames - 1);
+        const double release = 0.5 + 0.5 * cos(pi * progress);
+        const double wave = 0.72 * sin(2.0 * pi * 660.0 * phase) +
+                            0.28 * sin(2.0 * pi * 990.0 * phase);
+        samples[frame] = (float)(0.05 * attack * release *
+                                 release * wave);
+    }
+    return feedbackFrames;
+}
+
+VDState *VDCreate(double sampleRate, float initialGain) {
+    const uint32_t feedbackFrames = VDGenerateFeedback(sampleRate, NULL, 0);
+    if (!feedbackFrames) return NULL;
     VDState *state = calloc(1, sizeof(*state) + feedbackFrames * sizeof(float));
     if (!state) return NULL;
     const float gain = VDClampGain(initialGain);
@@ -150,20 +172,7 @@ VDState *VDCreate(double sampleRate, float initialGain) {
     state->rampTarget = gain;
     state->rampFrames = (uint32_t)fmax(1.0, round(sampleRate * 0.010));
     state->feedbackFrames = feedbackFrames;
-    const double pi = acos(-1.0);
-    const double attackFrames = fmax(1.0, round(sampleRate * 0.004));
-    /* A rounded 4 ms attack and smoothly decaying tail avoid clicks. Keeping
-     * this table in the state avoids transcendental work in the I/O callback. */
-    for (uint32_t frame = 1; frame + 1 < feedbackFrames; ++frame) {
-        const double phase = (double)frame / sampleRate;
-        const double attack = 0.5 - 0.5 * cos(pi * fmin(1.0, frame / attackFrames));
-        const double progress = (double)frame / (feedbackFrames - 1);
-        const double release = 0.5 + 0.5 * cos(pi * progress);
-        const double wave = 0.72 * sin(2.0 * pi * 660.0 * phase) +
-                            0.28 * sin(2.0 * pi * 990.0 * phase);
-        state->feedbackSamples[frame] = (float)(0.05 * attack * release *
-                                               release * wave);
-    }
+    VDGenerateFeedback(sampleRate, state->feedbackSamples, feedbackFrames);
     return state;
 }
 

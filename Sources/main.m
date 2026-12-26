@@ -4,6 +4,8 @@
 #import "Symbols.h"
 #import "MediaKeys.h"
 #import "SettingsController.h"
+#import "MixerControls.h"
+#import "Glass.h"
 #import "StatusServer.h"
 #import "Localization.h"
 #include <math.h>
@@ -14,19 +16,6 @@ static NSString *const UVMutePreference = @"USBVolume.muted";
 static NSString *const UVFeedbackPreference = @"USBVolume.feedback";
 static NSString *const UVAutomaticDetectionPreference = @"USBVolume.autoDetectUSB";
 static NSString *const UVShowNotification = @"local.lee.USBVolume.showPopover";
-
-static NSColor *UVMixerAccentColor(void) {
-    static NSColor *color;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        color = [NSColor colorWithName:@"USBVolumeMixerAccent" dynamicProvider:^NSColor *(NSAppearance *appearance) {
-            BOOL dark = [[appearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] isEqual:NSAppearanceNameDarkAqua];
-            return dark ? [NSColor colorWithSRGBRed:0.467 green:0.784 blue:0.875 alpha:1] :
-                          [NSColor colorWithSRGBRed:0.086 green:0.478 blue:0.588 alpha:1];
-        }];
-    });
-    return color;
-}
 
 static NSColor *UVMixerWarningColor(void) {
     static NSColor *color;
@@ -41,114 +30,12 @@ static NSColor *UVMixerWarningColor(void) {
     return color;
 }
 
-static NSRect UVLocalizedRect(NSRect rect, CGFloat width) {
-    if (UVIsRightToLeft()) rect.origin.x = width - NSMaxX(rect);
-    return rect;
-}
-
-static void UVLocalizeTextField(NSTextField *label, BOOL trailing, BOOL externalText) {
-    BOOL rtl = UVIsRightToLeft();
-    label.userInterfaceLayoutDirection = rtl ? NSUserInterfaceLayoutDirectionRightToLeft : NSUserInterfaceLayoutDirectionLeftToRight;
-    label.alignment = rtl != trailing ? NSTextAlignmentRight : NSTextAlignmentLeft;
-    label.cell.baseWritingDirection = externalText ? NSWritingDirectionNatural :
-        rtl ? NSWritingDirectionRightToLeft : NSWritingDirectionLeftToRight;
-}
-
 static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
     if (reduceMotion) return NO;
     return type == NSEventTypeLeftMouseDown || type == NSEventTypeLeftMouseUp ||
            type == NSEventTypeRightMouseDown || type == NSEventTypeRightMouseUp ||
            type == NSEventTypeOtherMouseDown || type == NSEventTypeOtherMouseUp;
 }
-
-// Native tracking and focus, with a restrained rollover surface for compact icons.
-@interface UVIconButton : NSButton
-@property(nonatomic) NSTrackingArea *hoverArea;
-@property(nonatomic) BOOL hovered;
-@end
-@implementation UVIconButton
-- (void)updateTrackingAreas {
-    [super updateTrackingAreas];
-    if (self.hoverArea) [self removeTrackingArea:self.hoverArea];
-    self.hoverArea = [[NSTrackingArea alloc] initWithRect:NSZeroRect
-        options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect
-        owner:self userInfo:nil];
-    [self addTrackingArea:self.hoverArea];
-}
-- (void)mouseEntered:(NSEvent *)event { self.hovered = YES; self.needsDisplay = YES; }
-- (void)mouseExited:(NSEvent *)event { self.hovered = NO; self.needsDisplay = YES; }
-- (void)drawRect:(NSRect)dirtyRect {
-    if (self.enabled && (self.hovered || self.cell.highlighted || self.state == NSControlStateValueOn)) {
-        NSColor *color = self.state == NSControlStateValueOn ? UVMixerAccentColor() : NSColor.labelColor;
-        [[color colorWithAlphaComponent:self.cell.highlighted ? 0.15 : 0.08] setFill];
-        [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 2, 2) xRadius:5 yRadius:5] fill];
-    }
-    [super drawRect:dirtyRect];
-}
-@end
-
-@interface UVSlider : NSSlider
-@property(nonatomic) BOOL trackingGesture;
-@property(nonatomic) BOOL changedDuringGesture;
-@property(nonatomic) NSUInteger mouseDownCount;
-@property(nonatomic, copy) dispatch_block_t gestureEnded;
-@end
-@implementation UVSlider
-- (BOOL)becomeFirstResponder {
-    self.focusRingType = NSApp.currentEvent.type == NSEventTypeKeyDown ? NSFocusRingTypeDefault : NSFocusRingTypeNone;
-    return [super becomeFirstResponder];
-}
-- (void)mouseDown:(NSEvent *)event {
-    if (!self.enabled) return;
-    self.mouseDownCount++;
-    self.focusRingType = NSFocusRingTypeNone;
-    [self.window makeFirstResponder:self];
-    self.trackingGesture = YES;
-    self.changedDuringGesture = NO;
-    // Let the native cell own geometry, drawing, hit testing and drag tracking.
-    [super mouseDown:event];
-    self.trackingGesture = NO;
-    if (self.gestureEnded) self.gestureEnded();
-}
-- (void)setUserValue:(double)value {
-    if (!self.enabled) return;
-    double clamped = fmax(self.minValue, fmin(self.maxValue, value));
-    if (fabs(clamped - self.doubleValue) < 0.0001) return;
-    self.doubleValue = clamped;
-    [self sendAction:self.action to:self.target];
-    self.needsDisplay = YES;
-}
-- (void)keyDown:(NSEvent *)event {
-    self.focusRingType = NSFocusRingTypeDefault;
-    NSString *characters = event.charactersIgnoringModifiers;
-    if (!characters.length) { [super keyDown:event]; return; }
-    unichar key = [characters characterAtIndex:0];
-    double step = (event.modifierFlags & NSEventModifierFlagShift) ? 10 : 1;
-    BOOL handled = YES;
-    switch (key) {
-        case NSLeftArrowFunctionKey: case NSDownArrowFunctionKey: [self setUserValue:self.doubleValue - step]; break;
-        case NSRightArrowFunctionKey: case NSUpArrowFunctionKey: [self setUserValue:self.doubleValue + step]; break;
-        case NSHomeFunctionKey: [self setUserValue:self.minValue]; break;
-        case NSEndFunctionKey: [self setUserValue:self.maxValue]; break;
-        case 0x1b: [self.window cancelOperation:self]; break;
-        default: handled = NO; break;
-    }
-    self.needsDisplay = YES;
-    if (!handled) [super keyDown:event];
-}
-- (void)scrollWheel:(NSEvent *)event {
-    // A vertical gesture in the app list scrolls the list, not a random fader.
-    // Option-scroll is an explicit volume adjustment; the master stays scrollable.
-    if (self.enclosingScrollView && !(event.modifierFlags & NSEventModifierFlagOption)) {
-        [self.enclosingScrollView scrollWheel:event];
-        return;
-    }
-    if (!self.enabled) return;
-    CGFloat delta = fabs(event.scrollingDeltaX) > fabs(event.scrollingDeltaY) ? event.scrollingDeltaX : event.scrollingDeltaY;
-    [self setUserValue:self.doubleValue + delta * (event.hasPreciseScrollingDeltas ? 0.15 : 1)];
-}
-
-@end
 
 // Rows keep their identity while the process list updates, preserving focus and drags.
 @interface UVApplicationRow : NSView
@@ -164,26 +51,26 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
 - (BOOL)isFlipped { return YES; }
 - (instancetype)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
-        _icon = [[NSImageView alloc] initWithFrame:NSMakeRect(0, 2, 20, 20)];
+        _icon = [[NSImageView alloc] initWithFrame:NSMakeRect(0, 7, 32, 32)];
         _icon.imageScaling = NSImageScaleProportionallyDown;
         _nameLabel = [NSTextField labelWithString:@""];
-        _nameLabel.frame = NSMakeRect(28, 2, 184, 16);
-        _nameLabel.font = [NSFont systemFontOfSize:11 weight:NSFontWeightMedium];
+        _nameLabel.frame = NSMakeRect(39, 4, 157, 17);
+        _nameLabel.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
         _nameLabel.lineBreakMode = NSLineBreakByTruncatingTail;
         _valueLabel = [NSTextField labelWithString:@""];
-        _valueLabel.frame = NSMakeRect(230, 2, 42, 16);
+        _valueLabel.frame = NSMakeRect(197, 4, 44, 17);
         _valueLabel.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular];
         _valueLabel.alignment = NSTextAlignmentRight;
         _stateLabel = [NSTextField labelWithString:@""];
-        _stateLabel.frame = NSMakeRect(28, 46, 246, 15);
+        _stateLabel.frame = NSMakeRect(39, 46, 234, 15);
         _stateLabel.font = [NSFont systemFontOfSize:10];
-        _stateLabel.textColor = NSColor.secondaryLabelColor;
+        _stateLabel.textColor = UVGlassSecondaryColor();
         _stateLabel.lineBreakMode = NSLineBreakByTruncatingTail;
-        _muteButton = [[UVIconButton alloc] initWithFrame:NSMakeRect(0, 22, 24, 24)];
+        _muteButton = [[UVIconButton alloc] initWithFrame:NSMakeRect(247, 9, 28, 28)];
         _muteButton.title = @"";
         _muteButton.bordered = NO;
         _muteButton.imagePosition = NSImageOnly;
-        _slider = [[UVSlider alloc] initWithFrame:NSMakeRect(28, 22, 246, 22)];
+        _slider = [[UVSlider alloc] initWithFrame:NSMakeRect(39, 21, 202, 22)];
         _slider.controlSize = NSControlSizeSmall;
         _slider.minValue = 0;
         _slider.maxValue = 100;
@@ -195,12 +82,12 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
 }
 - (void)applyLocalizedLayout {
     self.userInterfaceLayoutDirection = UVIsRightToLeft() ? NSUserInterfaceLayoutDirectionRightToLeft : NSUserInterfaceLayoutDirectionLeftToRight;
-    self.icon.frame = UVLocalizedRect(NSMakeRect(0, 2, 20, 20), 276);
-    self.nameLabel.frame = UVLocalizedRect(NSMakeRect(28, 2, 184, 16), 276);
-    self.valueLabel.frame = UVLocalizedRect(NSMakeRect(230, 2, 42, 16), 276);
-    self.stateLabel.frame = UVLocalizedRect(NSMakeRect(28, 46, 246, 15), 276);
-    self.muteButton.frame = UVLocalizedRect(NSMakeRect(0, 22, 24, 24), 276);
-    self.slider.frame = UVLocalizedRect(NSMakeRect(28, 22, 246, 22), 276);
+    self.icon.frame = UVLocalizedRect(NSMakeRect(0, 7, 32, 32), 276);
+    self.nameLabel.frame = UVLocalizedRect(NSMakeRect(39, 4, 157, 17), 276);
+    self.valueLabel.frame = UVLocalizedRect(NSMakeRect(197, 4, 44, 17), 276);
+    self.stateLabel.frame = UVLocalizedRect(NSMakeRect(39, 46, 234, 15), 276);
+    self.muteButton.frame = UVLocalizedRect(NSMakeRect(247, 9, 28, 28), 276);
+    self.slider.frame = UVLocalizedRect(NSMakeRect(39, 21, 202, 22), 276);
     // Keep gain direction consistent with keyboard arrows and physical audio controls.
     self.slider.userInterfaceLayoutDirection = NSUserInterfaceLayoutDirectionLeftToRight;
     UVLocalizeTextField(self.nameLabel, NO, YES);
@@ -210,12 +97,12 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
 - (void)displayVolume:(float)volume muted:(BOOL)muted masterMuted:(BOOL)masterMuted applied:(BOOL)applied {
     self.slider.trackFillColor = muted || masterMuted ? NSColor.tertiaryLabelColor : UVMixerAccentColor();
     self.valueLabel.stringValue = UVPercentString(volume);
-    self.valueLabel.textColor = muted ? NSColor.secondaryLabelColor : NSColor.labelColor;
+    self.valueLabel.textColor = UVGlassSecondaryColor();
     NSString *symbol = !applied ? @"exclamationmark.triangle" : muted || volume == 0 ? @"speaker.slash.fill" : @"speaker.wave.2.fill";
     self.muteButton.image = [[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil]
         imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:12 weight:NSFontWeightMedium]];
     self.muteButton.state = muted && applied ? NSControlStateValueOn : NSControlStateValueOff;
-    self.muteButton.contentTintColor = muted ? UVMixerAccentColor() : NSColor.labelColor;
+    self.muteButton.contentTintColor = muted ? UVMixerAccentColor() : UVGlassSecondaryColor();
     self.muteButton.accessibilityLabel = [NSString stringWithFormat:@"%@ · %@", UVIsolateText(self.nameLabel.stringValue), muted ? UVL(@"取消静音") : UVL(@"静音")];
     self.muteButton.toolTip = self.muteButton.accessibilityLabel;
 }
@@ -227,10 +114,47 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
 - (BOOL)isFlipped { return YES; }
 @end
 
-@interface UVContentView : NSVisualEffectView
+// The selection moves under the two real buttons, preserving their hit areas
+// and VoiceOver focus even when a transition is interrupted.
+@interface UVModeLens : NSView
+@end
+@implementation UVModeLens
+- (BOOL)isFlipped { return YES; }
+- (NSView *)hitTest:(NSPoint)point { return nil; }
+- (void)drawRect:(NSRect)dirtyRect {
+    UVDrawGlassCapsule(NSInsetRect(self.bounds, 2, 2), 13, YES);
+}
+@end
+
+@interface UVContentView : UVFrostView
+@property(nonatomic) UVModeLens *lens;
+- (void)selectTab:(NSButton *)tab animated:(BOOL)animated;
 @end
 @implementation UVContentView
 - (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirtyRect {
+    [super drawRect:dirtyRect];
+    NSRect slot = UVLocalizedRect(NSMakeRect(10, 8, 208, 30), 300);
+    NSBezierPath *track = [NSBezierPath bezierPathWithRoundedRect:slot xRadius:15 yRadius:15];
+    [[NSColor.blackColor colorWithAlphaComponent:UVIsDark(self.effectiveAppearance) ? 0.21 : 0.065] setFill];
+    [track fill];
+    [[NSColor.whiteColor colorWithAlphaComponent:0.20] setStroke];
+    track.lineWidth = 0.5;
+    [track stroke];
+}
+- (void)selectTab:(NSButton *)tab animated:(BOOL)animated {
+    NSRect target = NSInsetRect(tab.frame, -2, -2);
+    if (NSEqualRects(target, self.lens.frame)) return;
+    if (!animated || NSIsEmptyRect(self.lens.frame)) {
+        self.lens.frame = target;
+        return;
+    }
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
+        context.duration = 0.19;
+        context.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.20 :0.78 :0.18 :1.0];
+        self.lens.animator.frame = target;
+    } completionHandler:nil];
+}
 @end
 
 @interface UVPanel : NSPanel
@@ -256,6 +180,7 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
 @property(nonatomic) BOOL panelWantedVisible;
 @property(nonatomic) BOOL panelClosing;
 @property(nonatomic) NSUInteger panelAnimationGeneration;
+@property(nonatomic) NSTimer *panelFadeTimer;
 @property(nonatomic) UVContentView *panelContent;
 @property(nonatomic) id localClickMonitor;
 @property(nonatomic) id globalClickMonitor;
@@ -264,9 +189,15 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
 @property(nonatomic) NSTextField *errorLabel;
 @property(nonatomic) NSButton *retryButton;
 @property(nonatomic) NSButton *settingsButton;
-@property(nonatomic) NSBox *masterDivider;
-@property(nonatomic) NSBox *footerDivider;
-@property(nonatomic) NSTextField *masterLabel;
+@property(nonatomic) UVModeButton *outputTab;
+@property(nonatomic) UVModeButton *inputTab;
+@property(nonatomic) UVIconButton *systemSettingsButton;
+@property(nonatomic) UVChannelView *outputPane;
+@property(nonatomic) UVInputPane *inputPane;
+@property(nonatomic) NSTextField *applicationsTitle;
+@property(nonatomic) BOOL showingInput;
+@property(nonatomic) UVPickerButton *outputButton;
+@property(nonatomic, copy) NSArray *displayedOutputs;
 @property(nonatomic) NSTextField *masterValueLabel;
 @property(nonatomic) NSTextField *emptyApplicationsLabel;
 @property(nonatomic) NSTextField *mixerHintLabel;
@@ -282,6 +213,11 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
 @property(nonatomic) NSTimer *feedbackTimer;
 @property(nonatomic) NSArray<NSDictionary *> *knownDevices;
 @property(nonatomic, copy) NSString *selectedUID;
+@property(nonatomic, copy) NSString *rememberedUID;
+@property(nonatomic) BOOL controlPaused;
+@property(nonatomic) BOOL retrySystemOutput;
+@property(nonatomic, copy) NSString *failedOutputUID;
+@property(nonatomic, copy) NSString *outputError;
 @property(nonatomic, copy) NSString *diagnosticPath;
 @property(nonatomic) NSUInteger tick;
 @property(nonatomic) NSUInteger feedbackCount;
@@ -316,11 +252,11 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
     self.audio.volume = isfinite(initialVolume) ? fminf(1, fmaxf(0, initialVolume)) : 0.2f;
     self.audio.muted = [defaults boolForKey:UVMutePreference];
     self.selectedUID = [defaults stringForKey:UVDevicePreference];
+    self.rememberedUID = self.selectedUID;
     self.observedUSBUIDs = [NSSet set];
     __weak UVAppDelegate *weakSelf = self;
     [self configureMediaKeys];
-    self.audio.stateChanged = ^{ [weakSelf scheduleStateRefresh]; };
-    self.audio.devicesChanged = ^{ [weakSelf scheduleDeviceRefresh]; };
+    [self bindAudioCallbacks];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(languageChanged:) name:UVLanguageDidChangeNotification object:nil];
     [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(motionPreferenceChanged:)
         name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil];
@@ -335,6 +271,12 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
     [[NSDistributedNotificationCenter defaultCenter] addObserver:self selector:@selector(reopen:) name:UVShowNotification object:nil];
     self.timer = [NSTimer scheduledTimerWithTimeInterval:0.5 target:self selector:@selector(poll:) userInfo:nil repeats:YES];
     if (self.showOnLaunch) dispatch_async(dispatch_get_main_queue(), ^{ [self showPopover]; });
+}
+
+- (void)bindAudioCallbacks {
+    __weak UVAppDelegate *weakSelf = self;
+    self.audio.stateChanged = ^{ [weakSelf scheduleStateRefresh]; };
+    self.audio.devicesChanged = ^{ [weakSelf scheduleDeviceRefresh]; };
 }
 
 - (void)configureMediaKeys {
@@ -361,6 +303,8 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
 
 - (void)languageChanged:(NSNotification *)notification {
     (void)notification;
+    [self.outputButton dismissChoices];
+    [self.inputPane.picker dismissChoices];
     [self installMenu];
     [self updateUI];
 }
@@ -373,7 +317,7 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
 - (void)installMenu {
     NSMenu *main = [[NSMenu alloc] init];
     NSMenuItem *appItem = [[NSMenuItem alloc] init];
-    NSMenu *appMenu = [[NSMenu alloc] initWithTitle:UVL(@"USB 音量")];
+    NSMenu *appMenu = [[NSMenu alloc] initWithTitle:UVL(@"Volo")];
     [appMenu addItem:[self menuItem:UVL(@"关于 USB 音量") action:@selector(showAbout:)]];
     [appMenu addItem:NSMenuItem.separatorItem];
     NSMenuItem *settings = [self menuItem:UVL(@"设置…") action:@selector(showSettings:)];
@@ -389,14 +333,75 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
     self.statusItem.button.target = self;
     self.statusItem.button.action = @selector(statusItemClicked:);
     [self.statusItem.button sendActionOn:NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp];
-    self.statusItem.button.accessibilityLabel = UVL(@"USB 音量");
+    self.statusItem.button.accessibilityLabel = UVL(@"Volo");
+}
+
+- (UVInputController *)makeInputController { return [UVInputController new]; }
+
+- (UVModeButton *)modeButton:(NSString *)symbol identifier:(NSString *)identifier {
+    UVModeButton *button = [UVModeButton buttonWithTitle:@"" target:self action:@selector(changeMode:)];
+    button.bordered = NO;
+    button.image = [[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil]
+        imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:12 weight:NSFontWeightMedium]];
+    button.font = [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
+    button.accessibilityIdentifier = identifier;
+    return button;
+}
+
+- (void)updateModeControls {
+    self.inputPane.hidden = !self.showingInput;
+    self.outputPane.hidden = self.showingInput;
+    self.outputTab.frame = UVLocalizedRect(NSMakeRect(12, 10, 102, 26), 300);
+    self.inputTab.frame = UVLocalizedRect(NSMakeRect(114, 10, 102, 26), 300);
+    for (UVModeButton *tab in @[self.outputTab, self.inputTab]) {
+        BOOL input = tab == self.inputTab;
+        BOOL selected = input == self.showingInput;
+        tab.title = input ? UVL(@"输入") : UVL(@"输出");
+        tab.accessibilityLabel = tab.title;
+        tab.accessibilitySelected = selected;
+        tab.state = selected ? NSControlStateValueOn : NSControlStateValueOff;
+        tab.imagePosition = UVIsRightToLeft() ? NSImageRight : NSImageLeft;
+        tab.contentTintColor = selected ? UVMixerAccentColor() : UVGlassSecondaryColor();
+        tab.needsDisplay = YES;
+    }
+    self.systemSettingsButton.frame = UVLocalizedRect(NSMakeRect(228, 9, 28, 28), 300);
+    self.systemSettingsButton.accessibilityLabel = UVL(@"声音设置…");
+    self.systemSettingsButton.toolTip = self.systemSettingsButton.accessibilityLabel;
+    self.settingsButton.frame = UVLocalizedRect(NSMakeRect(262, 9, 28, 28), 300);
+    [self.panelContent selectTab:self.showingInput ? self.inputTab : self.outputTab
+                        animated:self.panelWantedVisible && [self shouldAnimateInterface]];
+    if (self.showingInput) [self.inputPane updateControls];
+}
+
+- (void)changeMode:(NSButton *)sender {
+    BOOL input = sender == self.inputTab;
+    if (input == self.showingInput || [self trackingAnySlider]) return;
+    [self.outputButton dismissChoices];
+    [self.inputPane.picker dismissChoices];
+    self.showingInput = input;
+    if (input) [self.inputPane refreshDevices:YES];
+    else if (!self.performingStart) [self refreshDevices];
+    [self updateUI];
+    UVChannelView *pane = input ? self.inputPane : self.outputPane;
+    [self.panel makeFirstResponder:pane.level.enabled ? (NSView *)pane.level : pane.picker];
+    if ([self shouldAnimateInterface]) {
+        CATransition *fade = [CATransition animation];
+        fade.type = kCATransitionFade;
+        fade.duration = 0.12;
+        [pane.layer addAnimation:fade forKey:@"mode"];
+    }
+}
+
+- (void)openSoundSettings:(id)sender {
+    [self closePanel];
+    [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.Sound-Settings.extension"]];
 }
 
 - (void)buildPanel {
     self.panel = [[UVPanel alloc] initWithContentRect:NSMakeRect(0, 0, 216, 40)
                                           styleMask:NSWindowStyleMaskBorderless
                                             backing:NSBackingStoreBuffered defer:NO];
-    self.panel.title = UVL(@"USB 音量");
+    self.panel.title = UVL(@"Volo");
     self.panel.opaque = NO;
     self.panel.backgroundColor = NSColor.clearColor;
     self.panel.hasShadow = YES;
@@ -406,19 +411,23 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
     self.panel.animationBehavior = NSWindowAnimationBehaviorNone;
     self.panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
     self.panel.delegate = self;
-    self.panelContent = [[UVContentView alloc] initWithFrame:NSMakeRect(0, 0, 216, 40)];
-    self.panelContent.material = NSVisualEffectMaterialPopover;
-    self.panelContent.blendingMode = NSVisualEffectBlendingModeBehindWindow;
-    self.panelContent.state = NSVisualEffectStateActive;
-    self.panelContent.wantsLayer = YES;
-    self.panelContent.layer.cornerRadius = 12;
-    self.panelContent.layer.masksToBounds = YES;
-    self.panel.contentView = self.panelContent;
-    self.volumeSlider = [[UVSlider alloc] initWithFrame:NSMakeRect(39, 4, 165, 32)];
-    self.volumeSlider.controlSize = NSControlSizeRegular;
-    self.volumeSlider.focusRingType = NSFocusRingTypeNone;
-    self.volumeSlider.minValue = 0;
-    self.volumeSlider.maxValue = 100;
+    self.panelContent = [[UVContentView alloc] initWithFrame:self.panel.contentView.bounds radius:23];
+    self.panel.contentView = [self.panelContent wrappedInGlass];
+    self.panelContent.lens = [[UVModeLens alloc] initWithFrame:NSZeroRect];
+    self.panelContent.lens.accessibilityElement = NO;
+    [self.panelContent addSubview:self.panelContent.lens];
+    self.outputTab = [self modeButton:@"speaker.wave.2.fill" identifier:@"outputTab"];
+    self.inputTab = [self modeButton:@"mic.fill" identifier:@"inputTab"];
+    self.systemSettingsButton = [UVIconButton buttonWithTitle:@"" target:self action:@selector(openSoundSettings:)];
+    self.systemSettingsButton.bordered = NO;
+    self.systemSettingsButton.imagePosition = NSImageOnly;
+    self.systemSettingsButton.image = [NSImage imageWithSystemSymbolName:@"slider.horizontal.3" accessibilityDescription:nil];
+    self.systemSettingsButton.accessibilityIdentifier = @"soundSettingsButton";
+    self.systemSettingsButton.contentTintColor = UVGlassSecondaryColor();
+    self.outputPane = [[UVChannelView alloc] initWithFrame:NSMakeRect(0, 46, 300, 80)];
+    self.inputPane = [[UVInputPane alloc] initWithController:[self makeInputController]];
+    self.inputPane.hidden = YES;
+    self.volumeSlider = self.outputPane.level;
     self.volumeSlider.doubleValue = self.audio.volume * 100;
     self.volumeSlider.continuous = YES;
     self.volumeSlider.target = self;
@@ -426,42 +435,41 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
     self.volumeSlider.accessibilityLabel = UVL(@"音量");
     self.volumeSlider.accessibilityIdentifier = @"volumeSlider";
     __weak UVAppDelegate *weakSelf = self;
+    self.inputPane.heightChanged = ^{
+        if (weakSelf.showingInput && !weakSelf.panelClosing) [weakSelf resizePanel];
+    };
     self.volumeSlider.gestureEnded = ^{
         if (weakSelf.volumeSlider.changedDuringGesture) [weakSelf commitSliderGesture];
-        [weakSelf updateUI]; // Apply any list changes deferred during the drag.
+        [weakSelf sliderGestureEnded];
     };
     self.panel.dismissed = ^{ [weakSelf closePanel]; };
-    [self.panelContent addSubview:self.volumeSlider];
-    self.muteButton = [[UVIconButton alloc] initWithFrame:NSMakeRect(5, 6, 28, 28)];
-    self.muteButton.bordered = NO;
-    self.muteButton.title = @"";
-    self.muteButton.imagePosition = NSImageOnly;
-    self.muteButton.imageScaling = NSImageScaleProportionallyDown;
-    self.muteButton.contentTintColor = NSColor.labelColor;
+    self.muteButton = self.outputPane.mute;
     self.muteButton.target = self;
     self.muteButton.action = @selector(toggleMute:);
     self.muteButton.accessibilityIdentifier = @"muteButton";
-    [self.panelContent addSubview:self.muteButton];
     self.errorLabel = [NSTextField labelWithString:@""];
     self.errorLabel.frame = NSMakeRect(10, 47, 164, 18);
     self.errorLabel.font = [NSFont systemFontOfSize:11];
-    self.errorLabel.textColor = NSColor.secondaryLabelColor;
+    self.errorLabel.textColor = UVGlassSecondaryColor();
     self.errorLabel.lineBreakMode = NSLineBreakByTruncatingTail;
-    [self.panelContent addSubview:self.errorLabel];
+    [self.outputPane addSubview:self.errorLabel];
     self.retryButton = [NSButton buttonWithTitle:UVL(@"重试") target:self action:@selector(retry:)];
     self.retryButton.frame = NSMakeRect(186, 41, 44, 28);
-    self.retryButton.bezelStyle = NSBezelStyleRounded;
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+    if (@available(macOS 26.0, *)) self.retryButton.bezelStyle = NSBezelStyleGlass;
+#endif
     self.retryButton.controlSize = NSControlSizeSmall;
     self.retryButton.accessibilityIdentifier = @"activateDeviceButton";
-    [self.panelContent addSubview:self.retryButton];
-    self.masterLabel = [NSTextField labelWithString:@""];
-    self.masterLabel.frame = NSMakeRect(14, 10, 200, 18);
-    self.masterLabel.font = [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
-    self.masterLabel.lineBreakMode = NSLineBreakByTruncatingTail;
-    self.masterValueLabel = [NSTextField labelWithString:@""];
-    self.masterValueLabel.frame = NSMakeRect(230, 8, 56, 22);
-    self.masterValueLabel.alignment = NSTextAlignmentRight;
-    self.masterValueLabel.font = [NSFont monospacedDigitSystemFontOfSize:16 weight:NSFontWeightMedium];
+    [self.outputPane addSubview:self.retryButton];
+    self.outputButton = self.outputPane.picker;
+    self.outputButton.target = self;
+    self.outputButton.action = @selector(showOutputMenu:);
+    self.outputButton.accessibilityIdentifier = @"outputDeviceButton";
+    self.masterValueLabel = self.outputPane.valueLabel;
+    self.applicationsTitle = [NSTextField labelWithString:@""];
+    self.applicationsTitle.font = [NSFont systemFontOfSize:11 weight:NSFontWeightSemibold];
+    self.applicationsTitle.textColor = UVGlassSecondaryColor();
+    self.applicationsTitle.lineBreakMode = NSLineBreakByTruncatingTail;
     self.resetApplicationsButton = [UVIconButton buttonWithTitle:@"" target:self action:@selector(resetApplications:)];
     self.resetApplicationsButton.bordered = NO;
     self.resetApplicationsButton.imagePosition = NSImageOnly;
@@ -477,10 +485,10 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
     self.applicationRows = [NSMutableDictionary dictionary];
     self.emptyApplicationsLabel = [NSTextField wrappingLabelWithString:@""];
     self.emptyApplicationsLabel.font = [NSFont systemFontOfSize:12];
-    self.emptyApplicationsLabel.textColor = NSColor.secondaryLabelColor;
+    self.emptyApplicationsLabel.textColor = UVGlassSecondaryColor();
     self.mixerHintLabel = [NSTextField wrappingLabelWithString:@""];
     self.mixerHintLabel.font = [NSFont systemFontOfSize:11];
-    self.mixerHintLabel.textColor = NSColor.secondaryLabelColor;
+    self.mixerHintLabel.textColor = UVGlassSecondaryColor();
     self.browserVolumeButton = [UVIconButton buttonWithTitle:@"" target:self action:@selector(showBrowserVolume:)];
     self.browserVolumeButton.bordered = NO;
     self.browserVolumeButton.alignment = NSTextAlignmentLeft;
@@ -494,20 +502,17 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
     self.settingsButton.bordered = NO;
     self.settingsButton.imagePosition = NSImageOnly;
     self.settingsButton.image = [NSImage imageWithSystemSymbolName:@"gearshape" accessibilityDescription:nil];
-    self.settingsButton.contentTintColor = NSColor.secondaryLabelColor;
+    self.settingsButton.contentTintColor = UVGlassSecondaryColor();
     self.settingsButton.accessibilityIdentifier = @"settingsButton";
     self.emptyApplicationsLabel.alignment = NSTextAlignmentCenter;
-    self.masterDivider = [[NSBox alloc] initWithFrame:NSZeroRect];
-    self.masterDivider.boxType = NSBoxSeparator;
-    self.footerDivider = [[NSBox alloc] initWithFrame:NSZeroRect];
-    self.footerDivider.boxType = NSBoxSeparator;
-    for (NSView *view in @[self.masterLabel, self.masterValueLabel,
-          self.resetApplicationsButton, self.applicationsScroll, self.emptyApplicationsLabel,
-          self.mixerHintLabel, self.browserVolumeButton, self.settingsButton, self.masterDivider,
-          self.footerDivider]) [self.panelContent addSubview:view];
+    for (NSView *view in @[self.applicationsTitle, self.resetApplicationsButton, self.applicationsScroll,
+          self.emptyApplicationsLabel, self.mixerHintLabel, self.browserVolumeButton]) [self.outputPane addSubview:view];
+    for (NSView *view in @[self.outputTab, self.inputTab, self.systemSettingsButton, self.settingsButton,
+          self.outputPane, self.inputPane]) [self.panelContent addSubview:view];
     self.localClickMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown) handler:^NSEvent *(NSEvent *event) {
         UVAppDelegate *self = weakSelf;
-        if (self.panel.visible && event.window != self.panel && event.window != self.statusItem.button.window) [self closePanel];
+        if (self.panel.visible && event.window != self.panel && event.window != self.outputButton.listPanel && event.window != self.inputPane.picker.listPanel &&
+            event.window != self.statusItem.button.window) [self closePanel];
         return event;
     }];
     self.globalClickMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown) handler:^(NSEvent *event) {
@@ -522,21 +527,36 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
     }];
 }
 
-- (NSDictionary *)selectedDevice {
-    for (NSDictionary *device in self.knownDevices) if ([device[@"uid"] isEqualToString:self.selectedUID]) return device;
+- (NSDictionary *)deviceForUID:(NSString *)uid instance:(NSNumber *)deviceID {
+    for (NSDictionary *device in self.knownDevices) {
+        if ([device[@"uid"] isEqual:uid] && (!deviceID || [device[@"id"] isEqual:deviceID])) return device;
+    }
     return nil;
+}
+
+- (NSDictionary *)selectedDevice {
+    return [self deviceForUID:self.selectedUID instance:nil];
 }
 
 // A declined prompt must not make a connected speaker impossible to enable
 // from the panel. Never guess between multiple unselected USB outputs.
 - (NSDictionary *)activationDevice {
+    NSDictionary *defaultExternal = nil;
     NSDictionary *onlyUSB = nil;
+    NSDictionary *remembered = nil;
     NSUInteger count = 0;
     for (NSDictionary *device in self.knownDevices) {
         if ([device[@"uid"] isEqualToString:self.pendingDeviceUID]) return device;
-        if ([device[@"isUSB"] boolValue]) { onlyUSB = device; count++; }
+        if ([device[@"isDefault"] boolValue] && !UVUsesSystemVolume(device) &&
+            ![device[@"isBluetooth"] boolValue]) defaultExternal = device;
+        if ([device[@"isUSB"] boolValue] && !UVUsesSystemVolume(device)) {
+            if ([device[@"uid"] isEqual:self.rememberedUID]) remembered = device;
+            onlyUSB = device;
+            count++;
+        }
     }
-    return [self selectedDevice] ?: (count == 1 ? onlyUSB : nil);
+    if (self.audio.usesSystemVolume) return remembered ?: (count == 1 ? onlyUSB : nil);
+    return [self selectedDevice] ?: defaultExternal ?: (count == 1 ? onlyUSB : nil);
 }
 
 - (void)stopKeyboardControl {
@@ -550,11 +570,18 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
 }
 
 - (void)refreshDevices {
+    NSDictionary *previous = [self selectedDevice];
+    self.retrySystemOutput = NO;
     self.knownDevices = [self.audio devices] ?: @[];
+    NSDictionary *local = nil;
     NSMutableSet<NSString *> *currentUSB = [NSMutableSet set];
     NSMutableDictionary<NSString *, NSNumber *> *currentIDs = [NSMutableDictionary dictionary];
     for (NSDictionary *device in self.knownDevices) {
-        if ([device[@"isUSB"] boolValue] && [device[@"uid"] length]) {
+        if ([device[@"isDefault"] boolValue]) {
+            if (UVUsesSystemVolume(device)) local = device;
+            else if ([device[@"isBluetooth"] boolValue]) self.retrySystemOutput = YES;
+        }
+        if ([device[@"isUSB"] boolValue] && !UVUsesSystemVolume(device) && [device[@"uid"] length]) {
             [currentUSB addObject:device[@"uid"]];
             if (device[@"id"]) currentIDs[device[@"uid"]] = device[@"id"];
         }
@@ -576,22 +603,47 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
     }
     [self.unofferedDeviceUIDs addObjectsFromArray:[[arrivals allObjects] sortedArrayUsingSelector:@selector(compare:)]];
     // Disconnection cleanup is mandatory even when automatic prompting is off.
-    if ((![self selectedDevice] || selectedReplaced) && (self.audio.running || self.performingStart)) {
+    // Bluetooth reconnects can keep a UID but replace the HAL instance.
+    BOOL profileChanged = previous && [local[@"uid"] isEqual:self.selectedUID] &&
+        (![previous[@"id"] isEqual:local[@"id"]] || self.audio.masterOnly != [local[@"masterOnly"] boolValue] ||
+         [previous[@"sampleRate"] doubleValue] != [local[@"sampleRate"] doubleValue] ||
+         [previous[@"outputChannels"] integerValue] != [local[@"outputChannels"] integerValue]);
+    BOOL localChanged = self.audio.usesSystemVolume && (profileChanged ||
+        (![local[@"uid"] isEqual:self.selectedUID] && !self.audio.ownsDefaultOutput));
+    if ((![self selectedDevice] || selectedReplaced || localChanged) && (self.audio.running || self.performingStart)) {
         self.startGeneration++;
         self.performingStart = NO;
         [self stopKeyboardControl];
         [self.audio stop];
-        [self closePanel];
+        if (!local || [self trackingAnySlider]) [self closePanel];
     }
+    if (self.failedOutputUID && (!self.audio.running || ![self deviceForUID:self.failedOutputUID instance:nil])) {
+        self.failedOutputUID = nil;
+        self.outputError = nil;
+    }
+    if (!self.audio.running && !self.performingStart && !self.smokeTest && !self.quitting &&
+        !self.controlPaused && ![self trackingAnySlider]) {
+        if (local && [self.audio followSystemDevice:local]) {
+            self.selectedUID = local[@"uid"];
+            self.applicationActionError = nil;
+            self.applicationActionErrorID = nil;
+        } else if (local) {
+            self.retrySystemOutput = YES;
+        } else if (UVUsesSystemVolume([self selectedDevice]) && !self.audio.lastErrorKey.length) {
+            self.selectedUID = self.rememberedUID;
+        }
+    }
+    BOOL mixingExternal = self.audio.running && !self.audio.usesSystemVolume;
     if (self.pendingDeviceUID.length && (![currentUSB containsObject:self.pendingDeviceUID] ||
         (self.pendingDeviceID && ![self.pendingDeviceID isEqual:currentIDs[self.pendingDeviceUID]]) ||
-        !self.automaticDetectionEnabled || self.audio.running || self.performingStart)) [self dismissConnectionPrompt];
-    if (!self.automaticDetectionEnabled || self.smokeTest || self.quitting || self.audio.running || self.performingStart) {
+        !self.automaticDetectionEnabled || mixingExternal || self.performingStart)) [self dismissConnectionPrompt];
+    if (!self.automaticDetectionEnabled || self.smokeTest || self.quitting || mixingExternal || self.performingStart) {
         [self.unofferedDeviceUIDs removeAllObjects];
         return;
     }
     if (self.pendingDeviceUID.length) return;
-    NSString *candidateUID = [self.unofferedDeviceUIDs containsObject:self.selectedUID ?: @""] ? self.selectedUID : self.unofferedDeviceUIDs.firstObject;
+    NSString *preferred = self.rememberedUID ?: self.selectedUID;
+    NSString *candidateUID = [self.unofferedDeviceUIDs containsObject:preferred ?: @""] ? preferred : self.unofferedDeviceUIDs.firstObject;
     for (NSDictionary *device in self.knownDevices) {
         if ([device[@"uid"] isEqualToString:candidateUID]) {
             self.pendingDeviceUID = candidateUID;
@@ -683,11 +735,8 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
     [self refreshDevices];
     if (!uid.length || generation != self.connectionPromptGeneration ||
         ![uid isEqualToString:self.pendingDeviceUID] || !self.automaticDetectionEnabled ||
-        self.quitting || self.audio.running || self.performingStart) return;
-    [self dismissConnectionPrompt];
-    self.selectedUID = uid;
-    [self saveSelectedDevice];
-    [self startAudio];
+        self.quitting || (self.audio.running && !self.audio.usesSystemVolume) || self.performingStart) return;
+    [self activateDeviceUID:uid];
 }
 
 - (void)declineDetectedDevice:(id)sender {
@@ -698,7 +747,7 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
 }
 
 - (void)saveSelectedDevice {
-    [NSUserDefaults.standardUserDefaults setObject:self.selectedUID forKey:UVDevicePreference];
+    [NSUserDefaults.standardUserDefaults setObject:self.rememberedUID forKey:UVDevicePreference];
 }
 
 - (NSString *)shortStatus {
@@ -707,8 +756,9 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
     if (self.pendingDeviceUID.length) return UVL(@"音箱已连接，等待启用。");
     if (![self selectedDevice]) {
         if ([self activationDevice]) return UVL(@"音箱已连接，等待启用。");
-        if (self.automaticDetectionEnabled && !self.observedUSBUIDs.count) return UVL(@"等待 USB 音箱");
-        return self.selectedUID.length ? UVL(@"音箱未连接") : UVL(@"请选择输出设备");
+        if (self.knownDevices.count) return UVL(@"请选择输出设备");
+        if (!self.selectedUID.length) return UVL(@"未找到输出设备");
+        return UVL(@"音箱未连接");
     }
     NSString *error = self.audio.lastErrorKey;
     if (error.length) {
@@ -722,9 +772,10 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
 - (void)updateKeyboardSettings {
     if (!self.settingsController) return;
     [self.settingsController updateKeyboardActive:self.mediaKeys.active
-                                  needsPermission:self.mediaKeys.needsPermission
+                                  needsPermission:!self.audio.usesSystemVolume && self.mediaKeys.needsPermission
                                       routeOwned:self.mediaKeyRouteOwned
-                                       confirmed:self.mediaKeyConfirmed];
+                                       confirmed:self.mediaKeyConfirmed
+                                     systemVolume:self.audio.usesSystemVolume];
 }
 
 - (void)updateUI {
@@ -732,19 +783,20 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
     BOOL running = self.audio.running;
     // Snapshot ownership once per redraw, not once per application row.
     BOOL ownsOutput = running && self.audio.ownsDefaultOutput;
-    if (!ownsOutput && (self.mediaKeyRouteOwned || self.mediaKeys.enabled || self.mediaKeys.active))
+    BOOL captureKeys = ownsOutput && !self.audio.usesSystemVolume;
+    if (!captureKeys && (self.mediaKeyRouteOwned || self.mediaKeys.enabled || self.mediaKeys.active))
         [self stopKeyboardControl];
-    self.mediaKeyRouteOwned = ownsOutput;
-    self.mediaKeys.enabled = ownsOutput && !self.smokeTest;
+    self.mediaKeyRouteOwned = captureKeys;
+    self.mediaKeys.enabled = captureKeys && !self.smokeTest;
     if (self.settingsController.window.visible) [self updateKeyboardSettings];
     if (self.panelClosing) return;
     BOOL editable = ownsOutput || self.smokeTest;
     if (!self.volumeSlider.trackingGesture) self.volumeSlider.doubleValue = self.audio.volume * 100;
     self.volumeSlider.enabled = editable;
     self.muteButton.enabled = editable;
-    self.panel.title = UVL(@"USB 音量");
+    self.panel.title = UVL(@"Volo");
     self.volumeSlider.accessibilityLabel = UVL(@"音量");
-    self.statusItem.button.accessibilityLabel = UVL(@"USB 音量");
+    self.statusItem.button.accessibilityLabel = UVL(@"Volo");
     self.volumeSlider.toolTip = [NSString stringWithFormat:UVL(@"音量 %@"), UVPercentString(self.audio.volume)];
     self.volumeSlider.needsDisplay = YES;
     BOOL silent = self.audio.muted || self.audio.volume == 0;
@@ -756,59 +808,73 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
     NSString *status = [self shortStatus];
     self.statusItem.button.image = UVStatusImage(silent);
     NSDictionary *device = [self activationDevice];
-    NSString *deviceName = device[@"name"] ?: UVL(@"USB 音量");
-    self.statusItem.button.toolTip = [NSString stringWithFormat:UVL(@"%@ · %@\n点击调音量，右键更多选项"), UVIsolateText(deviceName), status];
+    NSString *deviceName = device[@"name"] ?: UVL(@"Volo");
+    NSString *outputName = running ? self.audio.deviceName : deviceName;
+    self.statusItem.button.toolTip = [NSString stringWithFormat:UVL(@"%@ · %@\n点击调音量，右键更多选项"), UVIsolateText(outputName), status];
     self.statusItem.button.accessibilityValue = status;
-    BOOL needsStatus = !running && !self.smokeTest;
-    self.panelContent.needsDisplay = YES;
+    BOOL needsStatus = (!running || (self.audio.usesSystemVolume && device)) && !self.smokeTest;
     self.errorLabel.hidden = !needsStatus;
     self.retryButton.hidden = !needsStatus;
     self.errorLabel.stringValue = status;
     self.errorLabel.toolTip = self.audio.lastError.length ? self.audio.lastError : status;
-    BOOL retrying = self.audio.lastErrorKey.length && [device[@"uid"] isEqual:self.selectedUID];
-    if (needsStatus && device && !retrying && !self.performingStart) self.errorLabel.stringValue = deviceName;
+    BOOL retrying = (self.audio.lastErrorKey.length && [device[@"uid"] isEqual:self.selectedUID]) ||
+        [device[@"uid"] isEqual:self.failedOutputUID];
+    if (needsStatus && device && (running || !retrying) && !self.performingStart) {
+        self.errorLabel.stringValue = deviceName;
+        self.errorLabel.toolTip = deviceName;
+    }
     self.retryButton.title = !device ? UVL(@"设备") : retrying ? UVL(@"重试") : UVL(@"启用");
     self.retryButton.toolTip = device ? [NSString stringWithFormat:UVL(@"为「%@」启用音量控制？"), UVIsolateText(deviceName)] : UVL(@"输出设备");
     self.retryButton.accessibilityHelp = self.retryButton.toolTip;
     self.retryButton.enabled = !self.performingStart;
     self.settingsButton.accessibilityLabel = UVL(@"设置…");
     self.settingsButton.toolTip = self.settingsButton.accessibilityLabel;
-    self.panelContent.userInterfaceLayoutDirection = UVIsRightToLeft() ? NSUserInterfaceLayoutDirectionRightToLeft : NSUserInterfaceLayoutDirectionLeftToRight;
+    NSUserInterfaceLayoutDirection direction = UVIsRightToLeft() ? NSUserInterfaceLayoutDirectionRightToLeft : NSUserInterfaceLayoutDirectionLeftToRight;
+    if (self.panelContent.userInterfaceLayoutDirection != direction) {
+        self.panelContent.userInterfaceLayoutDirection = direction;
+        self.panelContent.needsDisplay = YES;
+    }
     self.applicationsContent.userInterfaceLayoutDirection = self.panelContent.userInterfaceLayoutDirection;
     // The scroller stays on the right so a change in language never shifts faders.
     self.applicationsScroll.userInterfaceLayoutDirection = NSUserInterfaceLayoutDirectionLeftToRight;
     self.volumeSlider.userInterfaceLayoutDirection = NSUserInterfaceLayoutDirectionLeftToRight;
-    self.masterLabel.frame = UVLocalizedRect(NSMakeRect(14, 10, 200, 18), 300);
-    self.masterValueLabel.frame = UVLocalizedRect(NSMakeRect(230, 8, 56, 22), 300);
-    UVLocalizeTextField(self.masterLabel, NO, NO);
-    UVLocalizeTextField(self.masterValueLabel, YES, YES);
+    self.outputButton.title = running && outputName.length ? outputName : UVL(@"输出设备");
+    self.outputButton.toolTip = running ? outputName : UVL(@"输出设备");
+    self.outputButton.accessibilityLabel = UVL(@"输出设备");
+    self.outputButton.accessibilityValue = running ? outputName : @"";
+    self.outputButton.enabled = !self.performingStart;
+    if (self.outputButton.listPanel && (self.performingStart || ![self.displayedOutputs isEqual:self.knownDevices])) {
+        [self.outputButton dismissChoices];
+    }
+    [self updateModeControls];
+    [self.outputPane layoutChannel];
     UVLocalizeTextField(self.errorLabel, NO, NO);
     UVLocalizeTextField(self.emptyApplicationsLabel, NO, NO);
     UVLocalizeTextField(self.mixerHintLabel, NO, NO);
-    self.masterLabel.stringValue = UVL(@"总音量");
-    self.masterLabel.toolTip = deviceName;
-    self.masterValueLabel.stringValue = UVPercentString(self.audio.volume);
-    self.masterValueLabel.textColor = self.audio.muted ? NSColor.secondaryLabelColor : NSColor.labelColor;
-    self.muteButton.frame = UVLocalizedRect(NSMakeRect(8, 32, 28, 28), 300);
+    self.masterValueLabel.stringValue = running || self.smokeTest ? UVPercentString(self.audio.volume) : @"—";
+    self.masterValueLabel.textColor = self.audio.muted ? UVGlassSecondaryColor() : NSColor.labelColor;
     self.muteButton.state = self.audio.muted ? NSControlStateValueOn : NSControlStateValueOff;
     self.muteButton.contentTintColor = self.audio.muted ? UVMixerAccentColor() : NSColor.labelColor;
-    self.volumeSlider.frame = UVLocalizedRect(NSMakeRect(40, 34, 246, 24), 300);
     self.volumeSlider.trackFillColor = self.audio.muted ? NSColor.tertiaryLabelColor : UVMixerAccentColor();
     self.volumeSlider.accessibilityHelp = self.audio.muted ? UVL(@"总音量已静音") : UVL(@"所有应用随总音量调整");
     CGFloat retryWidth = MAX(44, self.retryButton.intrinsicContentSize.width);
-    self.errorLabel.frame = UVLocalizedRect(NSMakeRect(14, 65, 300 - retryWidth - 36, 18), 300);
-    self.retryButton.frame = UVLocalizedRect(NSMakeRect(300 - retryWidth - 12, 60, retryWidth, 26), 300);
-    CGFloat sectionTop = needsStatus ? 88 : 76;
-    self.masterDivider.hidden = !running;
-    self.masterDivider.frame = NSMakeRect(12, sectionTop - 10, 276, 1);
+    self.errorLabel.frame = UVLocalizedRect(NSMakeRect(14, 79, 300 - retryWidth - 36, 18), 300);
+    self.retryButton.frame = UVLocalizedRect(NSMakeRect(300 - retryWidth - 12, 74, retryWidth, 26), 300);
+    CGFloat sectionTop = needsStatus ? 137 : 107;
     [self updateApplicationRowsAtY:sectionTop ownsOutput:ownsOutput];
     [self writeDiagnostics];
 }
 
 - (BOOL)trackingAnySlider {
-    if (self.volumeSlider.trackingGesture) return YES;
+    if (self.volumeSlider.trackingGesture || self.inputPane.level.trackingGesture) return YES;
     for (UVApplicationRow *row in self.applicationRows.allValues) if (row.slider.trackingGesture) return YES;
     return NO;
+}
+
+- (void)sliderGestureEnded {
+    // A USB disconnect must not redirect the remainder of a drag to the Mac.
+    if (!self.audio.running && !self.performingStart) [self refreshDevices];
+    [self updateUI];
 }
 
 - (void)updateApplicationRowsAtY:(CGFloat)top ownsOutput:(BOOL)ownsOutput {
@@ -829,7 +895,13 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
             row = [[UVApplicationRow alloc] initWithFrame:NSMakeRect(0, y, 276, 48)];
             row.applicationID = identifier;
             __weak UVAppDelegate *weakSelf = self;
-            row.slider.gestureEnded = ^{ [weakSelf updateUI]; };
+            __weak UVApplicationRow *weakRow = row;
+            row.slider.gestureEnded = ^{
+                UVApplicationRow *current = weakRow;
+                if (current.slider.changedDuringGesture)
+                    [weakSelf playFeedbackForApplication:current.applicationID];
+                [weakSelf sliderGestureEnded];
+            };
             row.slider.target = self;
             row.slider.action = @selector(applicationVolumeChanged:);
             row.slider.accessibilityIdentifier = [@"applicationVolume." stringByAppendingString:identifier];
@@ -868,7 +940,7 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
         row.slider.toolTip = [NSString stringWithFormat:@"%@ · %@", UVIsolateText(row.nameLabel.stringValue), hasError ? application[@"error"] : state];
         row.slider.accessibilityHelp = row.slider.toolTip;
         row.stateLabel.toolTip = hasError ? application[@"error"] : state;
-        row.stateLabel.textColor = hasError ? UVMixerWarningColor() : NSColor.secondaryLabelColor;
+        row.stateLabel.textColor = hasError ? UVMixerWarningColor() : UVGlassSecondaryColor();
         [row displayVolume:volume muted:muted masterMuted:self.audio.muted applied:applied || !showsIssue];
     }
     for (NSString *identifier in self.applicationRows.allKeys) {
@@ -894,7 +966,13 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
     self.emptyApplicationsLabel.hidden = applications.count != 0 || !self.audio.running;
     self.emptyApplicationsLabel.stringValue = self.audio.running ? UVL(@"未在播放") : [self shortStatus];
     self.emptyApplicationsLabel.toolTip = self.audio.running ? UVL(@"播放音乐或视频后，应用会显示在这里。") : UVL(@"启用音量控制后，播放音乐或视频以显示应用。");
-    self.emptyApplicationsLabel.frame = NSMakeRect(18, top + 8, 264, 28);
+    if (self.audio.masterOnly) {
+        self.emptyApplicationsLabel.stringValue = UVL(@"当前模式仅支持总音量");
+        self.emptyApplicationsLabel.toolTip = self.emptyApplicationsLabel.stringValue;
+    }
+    self.emptyApplicationsLabel.alignment = NSTextAlignmentCenter;
+    CGFloat contentHeight = ceil([self.emptyApplicationsLabel.cell cellSizeForBounds:NSMakeRect(0, 0, 264, CGFLOAT_MAX)].height);
+    self.emptyApplicationsLabel.frame = NSMakeRect(18, top + MAX(0, (listHeight-contentHeight)/2), 264, contentHeight);
     // Keep a failure associated with its source and clear it after an observed
     // backend failure has recovered, or the source has disappeared.
     if (self.applicationActionErrorID.length) {
@@ -909,6 +987,8 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
         }
     }
     NSString *errorMessage = self.audio.applicationSafetyError.length ? self.audio.applicationSafetyError : self.applicationActionError;
+    if (!errorMessage.length && self.audio.usesSystemVolume && self.audio.lastError.length) errorMessage = self.audio.lastError;
+    if (!errorMessage.length) errorMessage = self.outputError;
     self.mixerHintLabel.stringValue = errorMessage ?: @"";
     self.mixerHintLabel.hidden = !errorMessage.length;
     self.mixerHintLabel.textColor = UVMixerWarningColor();
@@ -917,21 +997,33 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
     self.mixerHintLabel.frame = NSMakeRect(14, footer, 272, hintHeight);
     self.mixerHintLabel.toolTip = errorMessage;
     footer += hintHeight ? hintHeight + 10 : 0;
-    self.footerDivider.frame = NSMakeRect(12, footer, 276, 1);
+    self.applicationsTitle.stringValue = UVL(@"应用音量");
+    self.applicationsTitle.toolTip = self.applicationsTitle.stringValue;
+    UVLocalizeTextField(self.applicationsTitle, NO, NO);
+    self.applicationsTitle.frame = UVLocalizedRect(NSMakeRect(16, top - 23, 194, 17), 300);
     self.browserVolumeButton.title = @"";
     self.browserVolumeButton.accessibilityLabel = UVL(@"网页音量…");
     self.browserVolumeButton.toolTip = self.browserVolumeButton.accessibilityLabel;
-    self.browserVolumeButton.frame = UVLocalizedRect(NSMakeRect(10, footer + 3, 28, 28), 300);
-    self.resetApplicationsButton.frame = UVLocalizedRect(NSMakeRect(230, footer + 3, 28, 28), 300);
-    self.settingsButton.frame = UVLocalizedRect(NSMakeRect(262, footer + 3, 28, 28), 300);
-    NSSize wantedSize = NSMakeSize(300, footer + 36);
+    self.browserVolumeButton.frame = UVLocalizedRect(NSMakeRect(229, top - 30, 28, 28), 300);
+    self.resetApplicationsButton.frame = UVLocalizedRect(NSMakeRect(261, top - 30, 28, 28), 300);
+    self.browserVolumeButton.contentTintColor = UVGlassSecondaryColor();
+    self.resetApplicationsButton.contentTintColor = UVGlassSecondaryColor();
+    self.outputPane.frame = NSMakeRect(0, 46, 300, footer);
+    [self resizePanel];
+}
+
+- (void)resizePanel {
+    NSView *pane = self.showingInput ? self.inputPane : self.outputPane;
+    NSSize wantedSize = NSMakeSize(300, NSMaxY(pane.frame));
     if (!NSEqualSizes(self.panel.contentView.bounds.size, wantedSize)) {
         [self.panel setContentSize:wantedSize];
+        [self.panel.contentView layoutSubtreeIfNeeded];
         if (self.panel.visible) [self positionPanel];
     }
 }
 
 - (void)applicationVolumeChanged:(UVSlider *)sender {
+    [self cancelPendingFeedback];
     if (!self.audio.ownsDefaultOutput) { [self updateUI]; return; }
     UVApplicationRow *row = (UVApplicationRow *)sender.superview;
     NSError *error = nil;
@@ -939,7 +1031,8 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
     self.applicationActionError = changed ? nil : error.localizedDescription;
     self.applicationActionErrorID = changed ? nil : row.applicationID;
     self.applicationErrorObservedInBackend = NO;
-    if (sender.trackingGesture) sender.changedDuringGesture = YES;
+    if (sender.trackingGesture) sender.changedDuringGesture = changed;
+    else if (changed) [self scheduleFeedbackForApplication:row.applicationID];
     if (!changed) {
         for (NSDictionary *application in self.audio.applications) {
             if ([application[@"id"] isEqual:row.applicationID]) {
@@ -956,6 +1049,7 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
 }
 
 - (void)applicationMuteChanged:(NSButton *)sender {
+    [self cancelPendingFeedback];
     if (!self.audio.ownsDefaultOutput) { [self updateUI]; return; }
     UVApplicationRow *row = (UVApplicationRow *)sender.superview;
     for (NSDictionary *application in self.audio.applications) {
@@ -972,6 +1066,7 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
 
 - (void)resetApplications:(id)sender {
     (void)sender;
+    [self cancelPendingFeedback];
     if (!self.audio.ownsDefaultOutput) { [self updateUI]; return; }
     [self.audio resetApplicationVolumes];
     self.applicationActionError = nil;
@@ -999,11 +1094,16 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
     (void)timer;
     self.tick++;
     BOOL periodic = self.tick % 4 == 0;
+    if (self.showingInput && self.panelWantedVisible && !self.inputPane.level.trackingGesture) {
+        [self.inputPane refreshDevices:periodic];
+    }
     BOOL refresh = periodic && !self.performingStart &&
-        (self.audio.running || ((self.automaticDetectionEnabled || self.panel.visible) && !self.monitoringDevices));
+        (self.audio.running || (!self.smokeTest && (!self.monitoringDevices || self.retrySystemOutput)));
     NSArray *previousDevices = self.knownDevices;
     if (refresh) [self refreshDevices];
-    if (periodic && self.audio.running && !self.smokeTest) {
+    BOOL native = self.audio.usesSystemVolume;
+    BOOL systemChanged = native && !self.volumeSlider.trackingGesture && [self.audio refreshSystemVolume];
+    if (periodic && self.audio.running && !native && !self.smokeTest) {
         if (self.mediaKeys.active && self.mediaKeys.needsPermission) [self stopKeyboardControl];
         else if (!self.mediaKeys.active && self.audio.ownsDefaultOutput) {
             self.mediaKeyConfirmed = NO;
@@ -1013,11 +1113,13 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
     if (self.panel.visible && !self.volumeSlider.trackingGesture) [self positionPanel];
     // Audio/device observers and actions redraw on changes. Don't re-layout a
     // hidden mixer or run settings layout on every half-second idle tick.
-    if ((refresh && ![previousDevices isEqual:self.knownDevices]) || self.mediaKeyRouteOwned != self.audio.ownsDefaultOutput) [self updateUI];
+    if (systemChanged || (refresh && ![previousDevices isEqual:self.knownDevices]) ||
+        self.mediaKeyRouteOwned != (!native && self.audio.ownsDefaultOutput)) [self updateUI];
     else if (periodic && self.settingsController.window.visible) [self updateKeyboardSettings];
 }
 
 - (void)saveVolumeState {
+    if (self.audio.usesSystemVolume) return;
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     [defaults setFloat:self.audio.volume forKey:UVVolumePreference];
     if (!self.audio.applicationSafetyError.length)
@@ -1026,6 +1128,7 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
 
 - (void)enableMediaKeys:(id)sender {
     (void)sender;
+    if (self.audio.usesSystemVolume) return;
     if (self.mediaKeys.needsPermission) [self.mediaKeys requestPermission];
     // A healthy-looking tap does not prove the keyboard reaches us. An
     // explicit retry replaces it without restarting audio or prompting again.
@@ -1042,8 +1145,7 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
     self.settingsController = [[UVSettingsController alloc] init];
     __weak UVAppDelegate *weakSelf = self;
     self.settingsController.feedbackChanged = ^{
-        [weakSelf.feedbackTimer invalidate];
-        weakSelf.feedbackTimer = nil;
+        [weakSelf cancelPendingFeedback];
         [weakSelf writeDiagnostics];
     };
     self.settingsController.keyboardPermissionRequested = ^{ [weakSelf enableMediaKeys:nil]; };
@@ -1073,9 +1175,8 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
 }
 
 - (void)mediaKeyPressed:(UVMediaKey)key fine:(BOOL)fine {
-    if (!self.audio.ownsDefaultOutput) return;
-    [self.feedbackTimer invalidate];
-    self.feedbackTimer = nil;
+    if (self.audio.usesSystemVolume || !self.audio.ownsDefaultOutput) return;
+    [self cancelPendingFeedback];
     self.mediaKeyActionCount++;
     if (!self.mediaKeyConfirmed) {
         self.mediaKeyConfirmed = YES;
@@ -1101,41 +1202,52 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
     NSUInteger bit = 1UL << key;
     if (!(self.mediaChangedKeys & bit)) return;
     self.mediaChangedKeys &= ~bit;
-    if (self.audio.ownsDefaultOutput) [self playFeedback];
+    if (self.audio.ownsDefaultOutput) [self scheduleFeedbackForApplication:nil];
 }
 
 - (void)volumeChanged:(id)sender {
     (void)sender;
+    [self cancelPendingFeedback];
     if (!self.smokeTest && !self.audio.ownsDefaultOutput) { [self updateUI]; return; }
     self.volumeActionCount++;
     if (self.volumeSlider.trackingGesture) self.volumeSlider.changedDuringGesture = YES;
     self.audio.volume = self.volumeSlider.floatValue / 100;
-    if (!self.audio.applicationSafetyError.length) self.audio.muted = NO;
+    if (!self.audio.applicationSafetyError.length && !self.audio.lastErrorKey.length) self.audio.muted = NO;
     [self saveVolumeState];
-    [self.feedbackTimer invalidate];
-    self.feedbackTimer = nil;
-    // Keyboard and accessibility changes have no mouse-up event; settle before previewing.
-    if (!self.volumeSlider.trackingGesture) {
-        self.feedbackTimer = [NSTimer scheduledTimerWithTimeInterval:0.12 target:self selector:@selector(feedbackTimerFired:) userInfo:nil repeats:NO];
-    }
+    if (!self.volumeSlider.trackingGesture) [self scheduleFeedbackForApplication:nil];
     [self updateUI];
 }
 
-- (void)feedbackTimerFired:(NSTimer *)timer {
-    (void)timer;
+- (void)cancelPendingFeedback {
+    [self.feedbackTimer invalidate];
     self.feedbackTimer = nil;
-    [self commitSliderGesture];
+}
+
+- (void)scheduleFeedbackForApplication:(NSString *)identifier {
+    // Wheel, key and accessibility actions can arrive in quick succession.
+    // Serialize their previews and never transfer one to a replacement output.
+    [self cancelPendingFeedback];
+    __weak UVAppDelegate *weakSelf = self;
+    __weak UVAudioController *source = self.audio;
+    self.feedbackTimer = [NSTimer scheduledTimerWithTimeInterval:0.12 repeats:NO block:^(NSTimer *timer) {
+        UVAppDelegate *app = weakSelf;
+        if (timer != app.feedbackTimer) return;
+        app.feedbackTimer = nil;
+        if (app.audio != source) return;
+        [app playFeedbackForApplication:identifier];
+    }];
 }
 
 - (void)commitSliderGesture {
     self.sliderCommitCount++;
-    [self playFeedback];
+    [self playFeedbackForApplication:nil];
     [self writeDiagnostics];
 }
 
-- (void)playFeedback {
-    if (![NSUserDefaults.standardUserDefaults boolForKey:UVFeedbackPreference] || !self.audio.ownsDefaultOutput || self.audio.muted || self.audio.volume <= 0) return;
-    [self.audio playFeedback];
+- (void)playFeedbackForApplication:(NSString *)identifier {
+    if (self.smokeTest || self.quitting || self.performingStart ||
+        ![NSUserDefaults.standardUserDefaults boolForKey:UVFeedbackPreference] ||
+        ![self.audio playFeedbackForApplication:identifier]) return;
     self.feedbackCount++;
     [self writeDiagnostics];
 }
@@ -1143,57 +1255,75 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
 - (void)toggleMute:(id)sender {
     (void)sender;
     if (!self.smokeTest && !self.audio.ownsDefaultOutput) { [self updateUI]; return; }
-    [self.feedbackTimer invalidate];
-    self.feedbackTimer = nil;
+    [self cancelPendingFeedback];
+    if (self.audio.usesSystemVolume) [self.audio refreshSystemVolume];
     self.audio.muted = !self.audio.muted;
     [self saveVolumeState];
     [self updateUI];
 }
 
-- (void)startAudio {
-    if (self.performingStart || self.audio.running || ![self selectedDevice]) return;
+- (void)startAudioForDevice:(NSDictionary *)device {
+    if (self.performingStart || !device || self.quitting) return;
+    [self cancelPendingFeedback];
+    self.controlPaused = NO;
     self.performingStart = YES;
-    NSString *uid = self.selectedUID;
-    NSNumber *deviceID = [self selectedDevice][@"id"];
+    self.failedOutputUID = nil;
+    self.outputError = nil;
+    NSString *uid = device[@"uid"];
+    NSNumber *deviceID = device[@"id"];
     NSUInteger generation = ++self.startGeneration;
     [self dismissConnectionPrompt];
     [self updateUI];
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (self.quitting || generation != self.startGeneration || ![uid isEqualToString:self.selectedUID]) return;
+        if (self.quitting || generation != self.startGeneration) return;
         self.knownDevices = [self.audio devices] ?: @[];
-        if (![self selectedDevice] || (deviceID && ![deviceID isEqual:[self selectedDevice][@"id"]])) {
+        if (![self deviceForUID:uid instance:deviceID]) {
             self.performingStart = NO;
             [self refreshDevices];
             [self updateUI];
             return;
         }
+        // Keep attenuated apps on the old device until HAL has started the
+        // new one. A slow or denied USB start must not unmute local playback.
+        BOOL switching = self.audio.running;
+        UVAudioController *next = switching ? [self.audio replacementController] : self.audio;
         NSError *error = nil;
-        [self.audio startDeviceUID:uid error:&error];
+        BOOL started = [next startDeviceUID:uid error:&error];
+        if (started) self.selectedUID = uid;
+        if (switching && started) {
+            [self stopKeyboardControl];
+            self.audio.stateChanged = nil;
+            self.audio.devicesChanged = nil;
+            [self.audio stopMonitoringDevices];
+            [self.audio stop];
+            self.audio = next;
+            [self bindAudioCallbacks];
+            [self updateDeviceMonitoring];
+        } else if (switching) {
+            self.failedOutputUID = uid;
+            self.outputError = error.localizedDescription ?: UVL(@"音频启动失败。");
+        }
         self.performingStart = NO;
-        if (self.audio.ownsDefaultOutput && !self.smokeTest) [self.mediaKeys start];
+        if (started && !self.audio.usesSystemVolume && self.audio.ownsDefaultOutput && !self.smokeTest)
+            [self.mediaKeys start];
         [self updateUI];
     });
 }
 
 - (void)retry:(id)sender {
     (void)sender;
-    if (self.performingStart || self.audio.running || self.quitting) return;
+    if (self.performingStart || (self.audio.running && !self.audio.usesSystemVolume) || self.quitting) return;
     NSDictionary *offered = [self activationDevice];
     [self refreshDevices];
     NSDictionary *current = [self activationDevice];
-    if (!offered && !current) { [self showOptionsMenu]; return; }
+    if (!offered && !current) { [self showOutputMenu:nil]; return; }
     // A replacement may have the same UID. Require a fresh click if either
     // the displayed target or its HAL instance changed before activation.
     if (![offered[@"uid"] isEqual:current[@"uid"]] || ![offered[@"id"] isEqual:current[@"id"]]) {
         [self updateUI];
         return;
     }
-    [self dismissConnectionPrompt];
-    if (![self.selectedUID isEqual:current[@"uid"]]) {
-        self.selectedUID = current[@"uid"];
-        [self saveSelectedDevice];
-    }
-    [self startAudio];
+    [self activateDeviceUID:current[@"uid"]];
 }
 
 - (void)chooseDevice:(NSMenuItem *)sender {
@@ -1202,25 +1332,40 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
     // The menu may stay open while a speaker is unplugged. Validate the
     // requested instance before interrupting playback on the working output.
     [self refreshDevices];
-    BOOL available = NO;
-    for (NSDictionary *device in self.knownDevices) {
-        if ([device[@"uid"] isEqual:uid] && (!sender.tag || sender.tag == [device[@"id"] integerValue])) {
-            available = YES;
-            break;
-        }
-    }
-    if (!available) { [self updateUI]; return; }
+    if (![self deviceForUID:uid instance:sender.tag ? @(sender.tag) : nil]) { [self updateUI]; return; }
+    [self activateDeviceUID:uid];
+}
+
+- (void)activateDeviceUID:(NSString *)uid {
+    NSDictionary *device = [self deviceForUID:uid instance:nil];
+    if (self.quitting || !device || (self.audio.running && [self.selectedUID isEqual:uid])) return;
     self.startGeneration++;
     self.performingStart = NO;
     [self dismissConnectionPrompt];
-    [self stopKeyboardControl];
-    [self.audio stop];
-    self.selectedUID = uid;
-    [self saveSelectedDevice];
-    [self startAudio];
+    BOOL local = UVUsesSystemVolume(device);
+    if (self.audio.running && !self.audio.usesSystemVolume && !local) {
+        [self stopKeyboardControl];
+        [self.audio stop];
+    }
+    self.applicationActionError = nil;
+    self.applicationActionErrorID = nil;
+    if (!self.audio.running) self.selectedUID = uid;
+    if (!local && ![uid isEqual:self.rememberedUID]) {
+        self.rememberedUID = uid;
+        [self saveSelectedDevice];
+    }
+    [self startAudioForDevice:device];
 }
 
 - (BOOL)confirmRestoringOutputForQuit:(BOOL)quit {
+    if (self.audio.usesSystemVolume) {
+        BOOL attenuated = NO;
+        for (NSDictionary *row in self.audio.applications) {
+            if ([row[@"controllable"] boolValue] && ([row[@"muted"] boolValue] ||
+                [row[@"volume"] floatValue] < 1)) { attenuated = YES; break; }
+        }
+        if (!attenuated) return YES;
+    }
     NSAlert *alert = [[NSAlert alloc] init];
     alert.messageText = quit ? UVL(@"退出音量控制？") : UVL(@"暂停音量控制？");
     alert.informativeText = UVL(@"音箱将恢复原始音量，请先暂停播放。");
@@ -1235,6 +1380,7 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
     (void)sender;
     if (self.audio.running) {
         if (![self confirmRestoringOutputForQuit:NO]) return;
+        self.controlPaused = YES;
         self.startGeneration++;
         [self dismissConnectionPrompt];
         [self stopKeyboardControl];
@@ -1251,32 +1397,64 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
     return item;
 }
 
-- (void)showOptionsMenu {
-    [self closePanel];
-    [self refreshDevices];
-    NSMenu *menu = [[NSMenu alloc] initWithTitle:UVL(@"USB 音量")];
-    menu.autoenablesItems = NO;
-    NSString *volumeTitle = self.audio.running ? [NSString stringWithFormat:UVL(@"音量 %@%@"), UVPercentString(self.audio.volume), self.audio.muted ? UVL(@" · 已静音") : @""] : [self shortStatus];
-    NSMenuItem *status = [self menuItem:volumeTitle action:@selector(showVolume:)];
-    status.toolTip = self.audio.lastError;
-    [menu addItem:status];
-    NSMenuItem *devices = [[NSMenuItem alloc] initWithTitle:UVL(@"输出设备") action:nil keyEquivalent:@""];
-    NSMenu *deviceMenu = [[NSMenu alloc] initWithTitle:UVL(@"输出设备")];
-    deviceMenu.autoenablesItems = NO;
+- (NSArray<NSMenuItem *> *)outputChoices {
+    NSMutableArray *items = [NSMutableArray array];
     for (NSDictionary *device in self.knownDevices) {
         NSMenuItem *item = [self menuItem:device[@"name"] action:@selector(chooseDevice:)];
         item.representedObject = device[@"uid"];
         item.tag = [device[@"id"] integerValue];
         item.state = [device[@"uid"] isEqualToString:self.selectedUID] ? NSControlStateValueOn : NSControlStateValueOff;
         item.enabled = !self.performingStart;
-        [deviceMenu addItem:item];
+        [items addObject:item];
     }
-    if (!deviceMenu.numberOfItems) {
+    if (!items.count) {
         NSMenuItem *empty = [[NSMenuItem alloc] initWithTitle:UVL(@"未找到输出设备") action:nil keyEquivalent:@""];
         empty.enabled = NO;
-        [deviceMenu addItem:empty];
+        [items addObject:empty];
     }
-    devices.submenu = deviceMenu;
+    return items;
+}
+
+- (NSMenu *)outputMenu {
+    NSMenu *deviceMenu = [[NSMenu alloc] initWithTitle:UVL(@"输出设备")];
+    deviceMenu.autoenablesItems = NO;
+    for (NSMenuItem *item in [self outputChoices]) [deviceMenu addItem:item];
+    return deviceMenu;
+}
+
+- (void)showOutputMenu:(id)sender {
+    (void)sender;
+    if (self.outputButton.listPanel) { [self.outputButton dismissChoices]; return; }
+    if (!self.panel.visible) [self showPopover];
+    else {
+        [self refreshDevices];
+        [self updateUI];
+    }
+    self.displayedOutputs = self.knownDevices;
+    NSArray<NSMenuItem *> *items = [self outputChoices];
+    [self.knownDevices enumerateObjectsUsingBlock:^(NSDictionary *device, NSUInteger index, BOOL *stop) {
+        NSString *symbol = UVDeviceSymbol(device, NO);
+        NSString *mode = UVUsesSystemVolume(device) ? UVL(@"系统音量") : UVL(@"软件音量");
+        NSMutableArray *details = [NSMutableArray arrayWithObjects:device[@"name"], UVDeviceKind(device), mode, nil];
+        if ([device[@"sampleRate"] doubleValue] > 0)
+            [details addObject:[NSString stringWithFormat:@"%g kHz", [device[@"sampleRate"] doubleValue] / 1000.0]];
+        items[index].toolTip = [details componentsJoinedByString:@" · "];
+        items[index].image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
+    }];
+    [self.outputButton showChoices:items];
+}
+
+- (void)showOptionsMenu {
+    [self closePanel];
+    [self refreshDevices];
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:UVL(@"Volo")];
+    menu.autoenablesItems = NO;
+    NSString *volumeTitle = self.audio.running ? [NSString stringWithFormat:UVL(@"音量 %@%@"), UVPercentString(self.audio.volume), self.audio.muted ? UVL(@" · 已静音") : @""] : [self shortStatus];
+    NSMenuItem *status = [self menuItem:volumeTitle action:@selector(showVolume:)];
+    status.toolTip = self.audio.lastError;
+    [menu addItem:status];
+    NSMenuItem *devices = [[NSMenuItem alloc] initWithTitle:UVL(@"输出设备") action:nil keyEquivalent:@""];
+    devices.submenu = [self outputMenu];
     [menu addItem:devices];
     [menu addItem:NSMenuItem.separatorItem];
     NSMenuItem *settings = [self menuItem:UVL(@"设置…") action:@selector(showSettings:)];
@@ -1313,6 +1491,12 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
 - (void)setPanelShown:(BOOL)shown { [self setPanelShown:shown animated:[self shouldAnimateInterface]]; }
 
 - (void)setPanelShown:(BOOL)shown animated:(BOOL)animated {
+    if (!shown) {
+        [self.outputButton dismissChoices];
+        [self.inputPane.picker dismissChoices];
+    }
+    [self.panelFadeTimer invalidate];
+    self.panelFadeTimer = nil;
     NSUInteger generation = ++self.panelAnimationGeneration;
     BOOL wasVisible = self.panel.visible;
     self.panelWantedVisible = shown;
@@ -1321,40 +1505,37 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
         if (!wasVisible) self.panel.alphaValue = animated ? 0 : 1;
         [self.panel makeKeyAndOrderFront:nil];
     }
-    if (!animated) {
-        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
-            context.duration = 0;
-            self.panel.animator.alphaValue = shown ? 1 : 0;
-        } completionHandler:nil];
-        if (!shown) {
-            [self.panel orderOut:nil];
-            [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
-                context.duration = 0;
-                self.panel.animator.alphaValue = 1;
-            } completionHandler:nil];
-        }
+    if (!animated || (!shown && !wasVisible)) {
+        if (!shown) [self.panel orderOut:nil];
+        self.panel.alphaValue = 1;
         self.panelClosing = NO;
         [self writeDiagnostics];
         return;
     }
+    // AppKit can skip an occluded window's animator and leave alpha at zero.
+    // Use elapsed time so an interrupted fade resumes from the current opacity
+    // and always settles on the next tick after a busy main loop.
+    CGFloat from = self.panel.alphaValue;
+    CFTimeInterval start = CACurrentMediaTime();
+    CFTimeInterval duration = shown ? 0.12 : 0.09;
     __weak UVAppDelegate *weakSelf = self;
-    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
-        context.duration = shown ? 0.12 : (wasVisible ? 0.09 : 0);
-        context.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.16 :1 :0.3 :1];
-        self.panel.animator.alphaValue = shown ? 1 : 0;
-    } completionHandler:^{
+    self.panelFadeTimer = [NSTimer timerWithTimeInterval:1.0 / 60.0 repeats:YES block:^(NSTimer *timer) {
         UVAppDelegate *app = weakSelf;
-        if (!app || app.panelAnimationGeneration != generation) return;
-        if (!app.panelWantedVisible) {
-            [app.panel orderOut:nil];
-            [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
-                context.duration = 0;
-                app.panel.animator.alphaValue = 1;
-            } completionHandler:nil];
+        if (!app || app.panelAnimationGeneration != generation) { [timer invalidate]; return; }
+        double progress = (CACurrentMediaTime() - start) / duration;
+        if (progress < 1) {
+            double eased = 1 - pow(1 - progress, 3);
+            app.panel.alphaValue = from + ((shown ? 1 : 0) - from) * eased;
+            return;
         }
+        [timer invalidate];
+        app.panelFadeTimer = nil;
+        if (!shown) [app.panel orderOut:nil];
+        app.panel.alphaValue = 1;
         app.panelClosing = NO;
         [app writeDiagnostics];
     }];
+    [NSRunLoop.mainRunLoop addTimer:self.panelFadeTimer forMode:NSRunLoopCommonModes];
 }
 
 - (void)motionPreferenceChanged:(NSNotification *)notification {
@@ -1367,9 +1548,11 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
 
 - (void)showPopoverAnimated:(BOOL)animated {
     if (!self.statusItem.button) return;
+    if (!self.panelWantedVisible) self.showingInput = NO;
     if (self.panelClosing) [self setPanelShown:YES animated:animated];
-    if (self.audio.running) [self.audio refreshApplications];
-    else if (!self.performingStart) [self refreshDevices];
+    if (!self.performingStart) [self refreshDevices];
+    if (self.audio.usesSystemVolume) [self.audio refreshSystemVolume];
+    if (self.audio.running && self.audio.ownsDefaultOutput) [self.audio refreshApplications];
     [self updateUI];
     [self positionPanel];
     [NSApp activateIgnoringOtherApps:YES];
@@ -1454,6 +1637,7 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
 - (void)applicationWillTerminate:(NSNotification *)notification {
     (void)notification;
     [self.timer invalidate];
+    [self.panelFadeTimer invalidate];
     [self.feedbackTimer invalidate];
     if (self.localClickMonitor) [NSEvent removeMonitor:self.localClickMonitor];
     if (self.globalClickMonitor) [NSEvent removeMonitor:self.globalClickMonitor];
@@ -1472,6 +1656,7 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
     NSMutableDictionary *report = [[self.audio diagnostics] mutableCopy] ?: [NSMutableDictionary dictionary];
     report[@"pid"] = @(NSProcessInfo.processInfo.processIdentifier);
     report[@"version"] = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"development";
+    report[@"build"] = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"";
     report[@"language"] = UVCurrentLanguage();
     report[@"languageOverride"] = UVLanguageOverride();
     report[@"mediaKeys"] = self.mediaKeys.diagnostics ?: @{};
@@ -1486,7 +1671,7 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
     NSRect statusScreenRect = statusWindow ? [statusWindow convertRectToScreen:[self.statusItem.button convertRect:self.statusItem.button.bounds toView:nil]] : NSZeroRect;
     NSScreen *screen = sliderWindow.screen ?: statusWindow.screen ?: NSScreen.mainScreen;
     report[@"ui"] = @{
-        @"mediaKeysActive":@(self.mediaKeys.active), @"mediaKeysNeedPermission":@(self.mediaKeys.needsPermission),
+        @"mediaKeysActive":@(self.mediaKeys.active), @"mediaKeysNeedPermission":@(!self.audio.usesSystemVolume && self.mediaKeys.needsPermission),
         @"mediaKeyActionCount":@(self.mediaKeyActionCount),
         @"mediaKeyConfirmed":@(self.mediaKeyConfirmed), @"mediaKeyRouteOwned":@(self.mediaKeyRouteOwned),
         @"automaticDetectionEnabled":@(self.automaticDetectionEnabled),
@@ -1494,6 +1679,7 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
         @"standby":@(!self.audio.running && !self.performingStart),
         @"connectionPromptVisible":@(self.connectionAlert.window.visible),
         @"settingsVisible":@(self.settingsController.window.visible),
+        @"activeTab":self.showingInput ? @"input" : @"output",
         @"mode":@"menu-bar", @"activationPolicy":@(NSApp.activationPolicy),
         @"sliderScreenRect":rectJSON(sliderScreenRect), @"sliderKnobScreenRect":rectJSON(knobScreenRect),
         @"panelScreenRect":rectJSON(self.panel.frame), @"screenFrame":rectJSON(screen.frame),
@@ -1528,6 +1714,14 @@ int main(int argc, const char *argv[]) {
         for (int i = 1; i < argc; i++) {
             NSString *argument = [NSString stringWithUTF8String:argv[i]];
             if ([argument isEqualToString:@"--status"]) return [UVStatusServer printRunningStatus];
+            if ([argument isEqualToString:@"--list-inputs"]) {
+                UVInputController *input = [UVInputController new];
+                [input refresh];
+                NSData *json = [NSJSONSerialization dataWithJSONObject:input.devices options:NSJSONWritingPrettyPrinted error:nil];
+                fwrite(json.bytes, 1, json.length, stdout);
+                fputc('\n', stdout);
+                return json ? 0 : 1;
+            }
             if ([argument isEqualToString:@"--list-devices"]) {
                 UVAudioController *audio = [[UVAudioController alloc] init];
                 NSData *json = [NSJSONSerialization dataWithJSONObject:[audio devices] ?: @[] options:NSJSONWritingPrettyPrinted error:nil];

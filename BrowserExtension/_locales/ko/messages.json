@@ -81,7 +81,7 @@
     "message": "변경 사항을 적용할 수 없습니다. 다시 시도하세요."
   },
   "extensionName": {
-    "message": "USB Volume · 탭 음량"
+    "message": "Volo · 탭 음량"
   },
   "extensionDescription": {
     "message": "각 탭의 음량과 음소거를 조절합니다. 오디오는 기기 내에서만 처리되며 녹음하거나 업로드하지 않습니다."

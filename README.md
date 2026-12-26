@@ -1,13 +1,11 @@
-<p align="center">
-  <img src="docs/assets/app-icon.png" width="88" alt="USB Volume icon">
-</p>
+<p align="center"><img src="docs/assets/app-icon.png" width="88" alt="Volo"></p>
 
-<h1 align="center">USB Volume</h1>
+<h1 align="center">Volo</h1>
 
-<p align="center">A small, native volume mixer for USB speakers on Mac.</p>
+<p align="center">Switch speakers, adjust your microphone, and mix apps from the Mac menu bar.</p>
 
 <p align="center">
-  <a href="https://github.com/imboni/usb-volume/releases/tag/v0.3.0">Download v0.3.0</a> ·
+  <a href="https://github.com/imboni/usb-volume/releases/download/v0.5.0/Volo-0.5.0-arm64.zip">Download Volo 0.5.0 for Mac</a> ·
   <a href="https://imboni.github.io/usb-volume/">Website</a> ·
   <a href="README.zh-CN.md">简体中文</a> ·
   <a href="https://github.com/imboni/usb-volume/issues">Issues</a>
@@ -20,95 +18,41 @@
   <a href="https://github.com/imboni/usb-volume/actions/workflows/build.yml"><img alt="Build and test" src="https://github.com/imboni/usb-volume/actions/workflows/build.yml/badge.svg"></a>
 </p>
 
-USB speakers sometimes leave the macOS volume control disabled. USB Volume adds a menu bar slider, with independent controls for your audio apps and an optional browser extension for individual tabs. Audio is processed locally, in memory.
+Turn down music without missing a call. Switch from speakers to headphones, then choose a different microphone for the meeting. Volo follows your Mac’s default output and remembers app levels. An optional Chrome / Edge extension lets you adjust individual tabs.
 
 <p align="center">
-  <img src="docs/assets/mixer-light-en.png" width="300" alt="Native mixer in light appearance">
+  <img src="docs/assets/mixer-light-en.png" width="350" alt="Volo menu bar panel in light appearance">
   &nbsp;&nbsp;
-  <img src="docs/assets/mixer-dark-en.png" width="300" alt="Native mixer in dark appearance">
+  <img src="docs/assets/mixer-dark-en.png" width="350" alt="Volo menu bar panel in dark appearance">
 </p>
-<p align="center"><sub>Actual native interface with sample audio sources. Light and dark appearances.</sub></p>
+<p align="center"><sub>Volo in light and dark mode on macOS, with sample audio sources and backgrounds.</sub></p>
 
-## What it does
+## Install Volo
 
-- **Master volume and mute** for the selected USB speaker.
-- **Per-app volume and mute**, remembered when apps reopen. Nested browser helper processes are grouped with their app where identifiable.
-- **Per-tab volume** with the included Chrome / Edge extension.
-- **A compact, native interface** with a 300-point panel, keyboard navigation, accessible controls, and subtle motion that respects Reduce Motion.
-- **Automatic USB detection**, standby on disconnect, optional launch at login, media keys, and adjustment feedback.
-- **14 languages** in the app, extension, and website, including right-to-left Arabic.
+**Apple Silicon · macOS 14.2 or later** &nbsp; [Mac app](https://github.com/imboni/usb-volume/releases/download/v0.5.0/Volo-0.5.0-arm64.zip) · [Chrome / Edge extension](https://github.com/imboni/usb-volume/releases/download/v0.5.0/Volo-BrowserExtension-0.5.0.zip) · [SHA-256 checksums](https://github.com/imboni/usb-volume/releases/download/v0.5.0/SHA256SUMS.txt) · [Release notes](https://github.com/imboni/usb-volume/releases/tag/v0.5.0)
 
-English · 简体中文 · 繁體中文 · 日本語 · 한국어 · Français · Deutsch · Español · Italiano · Português (Brasil) · Русский · العربية · हिन्दी · Bahasa Indonesia
+1. Download the Mac app. If you already use Volo or USB Volume, pause playback and quit the running copy before replacing it.
+2. Unzip the archive and move `Volo.app` to **Applications**. Replace the old copy. If you upgraded from USB Volume, move `USB 音量.app` to the Trash. Volo keeps the same app identifier and preference keys.
+3. Open Volo and click its waveform icon in the menu bar. Start with a low volume. macOS may ask for permissions again after an upgrade.
 
-## Install
+The app has an ad hoc signature and has not been notarized by Apple. If macOS blocks the first launch, verify the download and use **System Settings → Privacy & Security → Open Anyway** only if you trust the source.
 
-**Requirements:** macOS 14.2 or later, Apple Silicon, and a stereo USB output device with no input channels. Compatibility varies by device. Release binaries are arm64.
+<details>
+<summary>Verify the download</summary>
 
-1. [Download USBVolume-0.3.0-arm64.zip](https://github.com/imboni/usb-volume/releases/download/v0.3.0/USBVolume-0.3.0-arm64.zip), unzip it, and move **USB 音量.app** to **Applications**.
-2. Open the app. Releases are locally signed, **not notarized by Apple**. If macOS blocks it, choose **Open Anyway** in **System Settings → Privacy & Security**.
-3. Connect your USB speaker, enable control, and allow **system audio recording** when prompted.
-4. Click the menu bar icon. Start at a low level and adjust.
+Run this command before unzipping. Compare the first 64 characters of the result with the entry for the same file in [SHA256SUMS.txt](https://github.com/imboni/usb-volume/releases/download/v0.5.0/SHA256SUMS.txt). If they differ, discard the archive. For the optional extension, substitute `Volo-BrowserExtension-0.5.0.zip`.
 
-If you missed the **Enable** prompt, right-click the menu bar icon and choose your speaker under **Output Device**. Turn on **Automatically detect USB speakers** in Settings to get the prompt on reconnect.
+```sh
+cd ~/Downloads
+shasum -a 256 Volo-0.5.0-arm64.zip
+```
 
-[Release notes](CHANGELOG.md) · [SHA-256 checksums](https://github.com/imboni/usb-volume/releases/download/v0.3.0/SHA256SUMS.txt)
+</details>
 
-## Use the mixer
+<details>
+<summary>Build from source</summary>
 
-| Control | Behavior |
-| --- | --- |
-| Master slider / speaker button | Adjust or mute the whole selected output. |
-| App slider / speaker button | Adjust or mute one app; dragging its slider unmutes that app. |
-| Scroll the app list | Browse the list. Hold **Option** while scrolling a slider to adjust it. |
-| Reset icon | Restore all saved app levels to 100% and clear app mutes; master volume stays unchanged. |
-| Browser icon | Open the browser extension setup guide and included files. |
-| Settings icon | Change language, detection, login behavior, keyboard access, and feedback. |
-| Right-click the menu bar icon | Select the output device, pause control, or reconnect. |
-
-Play audio to let an app appear. Only apps sending audio to the selected output are controllable. Master and app levels combine: **100% app volume adds no attenuation**; lower levels further reduce the master output. App discovery refreshes periodically, so a new process may initially play at the master level before its saved setting is applied.
-
-**Pause playback before quitting or stopping control.** The speaker returns to its original volume and may become louder. If a muted app’s independent route fails, USB Volume mutes the master output and shows an error; clear master mute manually after resolving it. App mute is a convenience control, not a privacy boundary.
-
-### Keyboard volume keys
-
-Open **Settings → Keyboard volume keys → Authorize…** to grant Accessibility access. Volume up, volume down, and mute control the master level when USB Volume controls the default output. Hold **Shift + Option** for finer adjustments. The on-screen sliders work without keyboard access.
-
-#### If the keys still don’t work
-
-1. Confirm the master slider works and your USB speaker is the current Mac output. If the top row sends function keys, hold **Fn** while pressing a volume key.
-2. If the app still requests permission after an update, remove the old USB Volume entry from the Accessibility list under **System Settings → Privacy & Security**. Add the installed copy from Applications and enable it again.
-3. For a read-only check, run `"/Applications/USB 音量.app/Contents/MacOS/USBVolume" --status` before and after pressing volume down. An increase in `mediaKeys.recognizedMediaEvents` means the app received the key. An increase in `ui.mediaKeyActionCount` means it handled the press.
-
-## Control individual browser tabs
-
-<p align="center">
-  <img src="docs/assets/browser-light-en.png" width="320" alt="Browser companion with separate volume and mute for three tabs">
-</p>
-<p align="center"><sub>Actual extension popup with sample tabs.</sub></p>
-
-1. Use the app’s browser button to locate the bundled **BrowserExtension** folder, or [download the extension ZIP](https://github.com/imboni/usb-volume/releases/download/v0.3.0/USBVolume-BrowserExtension-0.3.0.zip).
-2. Copy or extract the folder to a permanent location.
-3. Open `chrome://extensions` or `edge://extensions`, enable **Developer mode**, and choose **Load unpacked**.
-4. Open a normal web page, click the extension, and enable control for that tab.
-
-Requires Chrome / Edge **116+**. Tab controls live in the extension popup and are not synchronized into the Mac panel. Master, browser-app, and tab attenuation combine. Tab settings reset after the browser restarts. The extension is distributed as an unpacked companion, not through a browser store.
-
-[Extension guide, permissions, and tests →](BrowserExtension/README.md)
-
-## Compatibility and privacy
-
-- Designed for stereo, output-only USB devices. Multichannel devices, audio interfaces with input channels, and every hardware/browser combination are not guaranteed.
-- The native macOS volume slider may remain disabled; use USB Volume’s slider.
-- Creating an independent audio route can briefly interrupt playback. Other audio-processing apps may conflict.
-- Safari has no per-tab companion. App grouping depends on the audio processes macOS reports, so shared WebKit helpers may appear separately.
-- System audio recording permission is needed to read playback and return adjusted audio. **No microphone access, audio files, or audio uploads.** The app has no accounts or telemetry.
-- The extension uses local tab capture; browser-internal pages and some protected media cannot be controlled. It processes sound in memory and does not upload it.
-
-If startup stalls, pause playback, quit the app, and reconnect the speaker before retrying. Restarting the macOS audio service interrupts all apps and is a manual troubleshooting step, never an automatic action.
-
-## Build and test
-
-Install Apple Command Line Tools (`xcode-select --install`). The app uses Objective-C, AppKit, and CoreAudio, with no third-party runtime dependencies.
+Install Apple Command Line Tools with `xcode-select --install` if needed. Run the following commands, then move `build/Volo.app` to **Applications**.
 
 ```sh
 git clone https://github.com/imboni/usb-volume.git
@@ -116,26 +60,89 @@ cd usb-volume
 bash build.sh
 ```
 
-The app is written to `build/USB 音量.app`.
+</details>
+
+## Use the panel
+
+| To… | In Volo |
+| --- | --- |
+| Change speakers or headphones | Choose **Output**, click the device name, then pick an output. The main slider and speaker button control its level and mute. |
+| Adjust a microphone | Choose **Input** and select the default input. Gain and mute are available independently when the hardware exposes writable controls. |
+| Turn down one app | Start playback on the selected output. Drag the app’s slider or click its speaker button. Moving the slider also unmutes that app. |
+| Browse a long app list | Scroll normally. Hold **Option** while scrolling over an app slider to change its level. |
+| Reset a mix | Reset restores app levels to 100% and clears app mutes. The master level stays unchanged. |
+| Open more settings | Use the upper-right buttons for macOS Sound and Volo preferences. Right-click the menu bar icon to pause or resume control. |
+
+App levels apply on top of master volume. At **100%** an app plays without additional attenuation. A new process may start at the master level until Volo detects it and restores its mix. Browser helpers are grouped with the parent app when macOS provides enough information.
+
+The 300-point panel uses Liquid Glass on macOS 26 and later, with a frosted background on earlier systems. It supports light and dark appearances, keyboard navigation, Reduce Motion, and 14 languages including right-to-left Arabic.
+
+### Volume feedback
+
+Volo can play a short tone when you finish adjusting the master slider or an app slider. It stays silent if the master output or the app you adjusted is muted or at zero. Turn off **Volo Settings → Play feedback when adjusting volume** to disable the tone.
+
+### Launch at login
+
+After installing Volo in Applications, enable **Volo Settings → Launch at login** if you want it to start automatically. If macOS requests approval, use the System Settings button to review the login item. You can still open Volo manually while approval is pending.
+
+If registration fails after an upgrade, check **System Settings → General → Login Items**. If an entry points to a previous copy, remove only that entry. If you want automatic startup and the current version is missing, use **+** to add `/Applications/Volo.app`. Leave the current entry and existing permissions in place. Approve any new request in macOS yourself.
+
+### Which controls are available?
+
+| Device capabilities | Output controls |
+| --- | --- |
+| Stereo playback only, with writable system volume and mute | Direct system control plus per-app mixing. Examples include built-in speakers, wired headphones, AirPods, and compatible USB DACs. |
+| Stereo playback only, without both system controls | Choose the device to enable software volume and per-app mixing. This can work with fixed-volume USB speakers and HDMI or DisplayPort displays. The macOS slider may stay disabled. |
+| Mono, surround, input and output on the same device, AirPlay, or a rate outside 8–192 kHz | Master volume and mute only, if both system controls are writable. Stereo app controls return when a headset leaves call mode and supports playback-only stereo again. |
+
+Device support depends on the controls and channel layout reported to Core Audio. Virtual and aggregate outputs are excluded. Volo keeps separate app mixes for built-in speakers, Bluetooth, and software-controlled outputs. Additional native wired headphones and external devices have their own saved mixes.
+
+For fixed-volume USB speakers, enable automatic detection in preferences to get a prompt when connecting. If you dismissed it, click **Enable** next to the speaker or choose it from the output list.
+
+### Volume keys
+
+macOS handles the volume keys on system-controlled outputs. For software volume, select the device as your Mac’s output and open **Volo preferences → Keyboard volume keys → Authorize…**. Hold **Shift + Option** for finer adjustments. Panel sliders work without keyboard access.
+
+If the keys do nothing, check the selected output and try **Fn** if your keyboard sends function keys. After an upgrade, check the entry for `/Applications/Volo.app` in **System Settings → Privacy & Security → Accessibility**. If only the old entry is authorized, replace it with Volo.
+
+### Browser tabs
+
+<p align="center"><img src="docs/assets/browser-light-en.png" width="320" alt="Browser companion with separate sliders for three sample tabs"></p>
+
+1. Unzip the [extension download](https://github.com/imboni/usb-volume/releases/download/v0.5.0/Volo-BrowserExtension-0.5.0.zip), or open the bundled extension folder from Volo’s globe button. Copy the entire **BrowserExtension** folder to a permanent location.
+2. In Chrome or Edge **116+**, open `chrome://extensions` or `edge://extensions`. Enable **Developer mode**, choose **Load unpacked**, and select that folder.
+3. Open a regular web page. Click the extension and enable control for that tab. Repeat for other tabs.
+
+Tab sliders live in the extension popup. Tab, browser-app, and master levels combine. Restarting the browser ends tab control. Safari, browser-internal pages, and some protected media are unsupported. See the [extension guide](BrowserExtension/README.md).
+
+## Audio and privacy
+
+- Volo reads device properties to adjust input gain and hardware mute. It never opens a microphone stream. A conferencing app may use its own selected microphone and mute control.
+- Native master controls work without playback capture. Software volume and individual app mixes, including restored settings, require system audio recording access. The extension captures only tabs you enable. Audio stays in memory on your Mac. Volo has no accounts or telemetry.
+- **Pause playback before stopping control or quitting.** Removing attenuation can make audio louder. Creating a route can briefly interrupt sound, and other audio processors may conflict. If an app’s silent route fails, Volo attempts to mute the master and displays an error. Resolve the issue before unmuting. App mute cannot guarantee privacy.
+
+## Diagnostics and development
+
+These read-only commands list devices and report the running app’s state.
 
 ```sh
-bash test.sh                                # DSP sanitizers, routes, keys, detection, localization
-bash test-ui.sh --all-locales               # Native GUI: 14 languages × light/dark
-node --test BrowserExtension/tests/*.test.js # Extension logic and localization
-python3 Tests/ReleaseResources.py           # Release metadata, docs, assets, locale parity
-bash package-release.sh                    # arm64 app ZIP, extension ZIP, checksums
+/Applications/Volo.app/Contents/MacOS/Volo --list-devices
+/Applications/Volo.app/Contents/MacOS/Volo --list-inputs
+/Applications/Volo.app/Contents/MacOS/Volo --status
 ```
 
-Native UI checks require a logged-in macOS graphical session and use fake audio sources: they do not change the selected speaker. Browser/UI tests require Python Playwright and Chrome; see [CONTRIBUTING.md](CONTRIBUTING.md). These tests do not replace real USB hardware and live tab-capture testing.
+For software-controlled outputs, compare `--status` before and after pressing volume down. `mediaKeys.recognizedMediaEvents` counts received volume keys and `ui.mediaKeyActionCount` counts handled actions.
 
-The binary also supports read-only `--status` and `--list-devices` diagnostics. The website is static HTML/CSS/JS in `docs/`, published through GitHub Pages.
+Volo uses Objective-C, AppKit, Core Audio, and C with no third-party runtime dependencies.
 
-## Contribute
+```sh
+bash test.sh
+bash test-ui.sh --all-locales
+node --test BrowserExtension/tests/*.test.js
+python3 Tests/ReleaseResources.py --app build/Volo.app
+bash package-release.sh
+```
 
-Bug reports, device compatibility reports, translation improvements, and focused pull requests are welcome. Include your macOS version, USB device, steps to reproduce, and whether another audio processor is running. Remove personal data before attaching diagnostics.
+Native UI tests use simulated audio in a logged-in macOS graphical session. See [CONTRIBUTING.md](CONTRIBUTING.md) for browser tests, hardware checks, translations, and release steps. [Report an issue](https://github.com/imboni/usb-volume/issues) with your macOS version, device model, and reproduction steps. Remove personal details from diagnostics first.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the source map, localization workflow, and tests.
-
-## License
-
-[MIT](LICENSE) · Copyright © 2026 Boni.
+[MIT license](LICENSE) · Copyright © 2026 Boni.

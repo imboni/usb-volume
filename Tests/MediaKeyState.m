@@ -15,6 +15,8 @@
 @property(nonatomic) float level;
 @property(nonatomic) BOOL silent;
 @property(nonatomic) BOOL ownsOutput;
+@property(nonatomic) BOOL native;
+@property(nonatomic, copy) NSString *lastPreview;
 @end
 @implementation UVTestAudio
 - (float)volume { return self.level; }
@@ -22,18 +24,21 @@
 - (BOOL)muted { return self.silent; }
 - (void)setMuted:(BOOL)value { self.silent = value; }
 - (BOOL)ownsDefaultOutput { return self.ownsOutput; }
+- (BOOL)usesSystemVolume { return self.native; }
+- (BOOL)playFeedbackForApplication:(NSString *)identifier {
+    if (self.muted || self.volume <= 0 || !self.ownsOutput) return NO;
+    self.lastPreview = identifier;
+    return YES;
+}
 @end
 
 @interface UVTestDelegate : UVAppDelegate
-@property(nonatomic) NSUInteger previews;
 @property(nonatomic) NSUInteger updates;
 @end
 @implementation UVTestDelegate
 - (void)saveVolumeState {}
 - (void)updateUI { self.updates++; }
-- (void)playFeedback {
-    if (!self.audio.muted && self.audio.volume > 0) self.previews++;
-}
+- (void)writeDiagnostics {}
 @end
 
 static BOOL Filter(UVMediaKeys *keys, uint16_t key, uint16_t state) {
@@ -65,11 +70,13 @@ static void TestKeyToMaster(void) {
     assert(!app.mediaKeyActionCount && !app.mediaKeyConfirmed);
     Drain();
     assert(audio.volume == 0.4375f && app.mediaKeyActionCount == 1);
-    assert(app.mediaKeyConfirmed && app.previews == 1);
+    assert(app.mediaKeyConfirmed && app.feedbackTimer.valid && !app.feedbackCount);
+    [app.feedbackTimer fire];
+    assert(app.feedbackCount == 1);
     assert(Filter(app.mediaKeys, NX_KEYTYPE_MUTE, NX_KEYDOWN));
     assert(Filter(app.mediaKeys, NX_KEYTYPE_MUTE, NX_KEYUP));
     Drain();
-    assert(audio.muted && app.mediaKeyActionCount == 2 && app.previews == 1);
+    assert(audio.muted && app.mediaKeyActionCount == 2 && app.feedbackCount == 1);
     assert(Filter(app.mediaKeys, NX_KEYTYPE_SOUND_UP, NX_KEYDOWN));
     [app stopKeyboardControl];
     Drain();
@@ -77,46 +84,97 @@ static void TestKeyToMaster(void) {
     assert(!app.mediaKeyConfirmed && !Filter(app.mediaKeys, NX_KEYTYPE_SOUND_UP, NX_KEYDOWN));
 }
 
+static void TestPreviewPolicy(void) {
+    UVTestDelegate *app = [UVTestDelegate new];
+    UVTestAudio *audio = [UVTestAudio new];
+    app.audio = audio;
+    audio.volume = 0.5;
+    audio.ownsOutput = YES;
+    [app mediaKeyPressed:UVMediaKeyUp fine:NO];
+    [app mediaKeyReleased:UVMediaKeyUp];
+    NSTimer *first = app.feedbackTimer;
+    assert(first.valid && !app.feedbackCount);
+    [app mediaKeyPressed:UVMediaKeyUp fine:NO];
+    assert(!first.valid);
+    [app mediaKeyReleased:UVMediaKeyUp];
+    [app.feedbackTimer fire];
+    assert(app.feedbackCount == 1 && !app.feedbackTimer);
+    [app scheduleFeedbackForApplication:@"music"];
+    [app toggleMute:nil];
+    assert(!app.feedbackTimer && audio.muted);
+    [app commitSliderGesture];
+    assert(app.feedbackCount == 1);
+    audio.muted = NO;
+    audio.native = YES;
+    [app mediaKeyPressed:UVMediaKeyDown fine:NO];
+    [app mediaKeyReleased:UVMediaKeyDown];
+    assert(!app.feedbackTimer); // system key is passed to macOS
+    [app commitSliderGesture];
+    assert(app.feedbackCount == 2 && !audio.lastPreview);
+    [app scheduleFeedbackForApplication:@"browser"];
+    [app scheduleFeedbackForApplication:@"music"];
+    [app.feedbackTimer fire];
+    assert(app.feedbackCount == 3 && [audio.lastPreview isEqual:@"music"]);
+    [app scheduleFeedbackForApplication:@"music"];
+    app.audio = [UVTestAudio new];
+    [app.feedbackTimer fire];
+    assert(app.feedbackCount == 3);
+    app.audio = audio;
+    [app scheduleFeedbackForApplication:@"music"];
+    [app stopKeyboardControl];
+    assert(!app.feedbackTimer);
+    [NSUserDefaults.standardUserDefaults setVolatileDomain:@{UVFeedbackPreference:@NO} forName:NSArgumentDomain];
+    [app commitSliderGesture];
+    assert(app.feedbackCount == 3);
+}
+
 int main(void) {
     @autoreleasepool {
+        [NSUserDefaults.standardUserDefaults setVolatileDomain:@{UVFeedbackPreference:@YES} forName:NSArgumentDomain];
         TestKeyToMaster();
         UVTestDelegate *app = [UVTestDelegate new];
         UVTestAudio *audio = [UVTestAudio new];
         app.audio = audio; audio.ownsOutput = YES; audio.volume = 0.5f;
         [app mediaKeyPressed:UVMediaKeyUp fine:NO];
-        assert(audio.volume == 0.5625f && app.previews == 0);
+        assert(audio.volume == 0.5625f && app.feedbackCount == 0);
         [app mediaKeyPressed:UVMediaKeyUp fine:NO];
-        assert(audio.volume == 0.625f && app.previews == 0);
+        assert(audio.volume == 0.625f && app.feedbackCount == 0);
         [app mediaKeyReleased:UVMediaKeyUp];
         [app mediaKeyReleased:UVMediaKeyUp];
-        assert(app.previews == 1); // a held/repeated key previews once on release
+        [app.feedbackTimer fire];
+        assert(app.feedbackCount == 1); // a held/repeated key previews once on release
         [app mediaKeyPressed:UVMediaKeyDown fine:YES];
         assert(audio.volume == 0.609375f);
         [app mediaKeyReleased:UVMediaKeyDown];
-        assert(app.previews == 2);
+        [app.feedbackTimer fire];
+        assert(app.feedbackCount == 2);
         audio.volume = 1; audio.muted = YES;
         [app mediaKeyPressed:UVMediaKeyUp fine:NO];
         assert(audio.volume == 1 && !audio.muted); // clamped up still unmutes
         [app mediaKeyReleased:UVMediaKeyUp];
-        assert(app.previews == 3);
+        [app.feedbackTimer fire];
+        assert(app.feedbackCount == 3);
         [app mediaKeyPressed:UVMediaKeyUp fine:NO];
         [app mediaKeyReleased:UVMediaKeyUp];
-        assert(audio.volume == 1 && app.previews == 3); // unchanged maximum
+        [app.feedbackTimer fire];
+        assert(audio.volume == 1 && app.feedbackCount == 3); // unchanged maximum
         audio.volume = 0.01f;
         [app mediaKeyPressed:UVMediaKeyDown fine:NO];
         [app mediaKeyReleased:UVMediaKeyDown];
-        assert(audio.volume == 0 && app.previews == 3);
+        [app.feedbackTimer fire];
+        assert(audio.volume == 0 && app.feedbackCount == 3);
         audio.volume = 0.5f;
         [app mediaKeyPressed:UVMediaKeyMute fine:NO];
         assert(audio.muted && audio.volume == 0.5f);
         [app mediaKeyReleased:UVMediaKeyMute];
         [app mediaKeyPressed:UVMediaKeyMute fine:NO];
-        assert(!audio.muted && app.previews == 3);
+        assert(!audio.muted && app.feedbackCount == 3);
         audio.ownsOutput = NO;
         [app mediaKeyPressed:UVMediaKeyDown fine:NO];
         [app mediaKeyPressed:UVMediaKeyMute fine:NO];
         assert(audio.volume == 0.5f && !audio.muted);
-        puts("Media key app state: passed (sync, repeat release, limits, mute, route ownership).");
+        TestPreviewPolicy();
+        puts("Media key app state: passed (sync, repeat release, limits, mute, route ownership, preview debounce and cancellation).");
     }
     return 0;
 }

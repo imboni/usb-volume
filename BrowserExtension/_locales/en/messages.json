@@ -81,7 +81,7 @@
     "message": "The change could not be applied. Try again."
   },
   "extensionName": {
-    "message": "USB Volume · Tab volume"
+    "message": "Volo · Tab volume"
   },
   "extensionDescription": {
     "message": "Control volume and mute for individual tabs. Audio stays on your device; nothing is recorded or uploaded."

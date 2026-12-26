@@ -2,13 +2,14 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 resource_root="$1"
-privacy_key='USB 音量需要读取系统播放的声音，在本机调节音量后发送给 USB 音箱。不会录制、保存或上传音频。'
+name_key="$(plutil -extract CFBundleDisplayName raw -o - Info.plist)"
+privacy_key="$(plutil -extract NSAudioCaptureUsageDescription raw -o - Info.plist)"
 for catalog in Resources/Localization/*.json; do
   language="$(basename "$catalog" .json)"
   directory="$resource_root/$language.lproj"
   mkdir -p "$directory"
   plutil -convert binary1 -o "$directory/Localizable.strings" "$catalog"
-  localized_name="$(plutil -extract 'USB 音量' raw -o - "$catalog")"
+  localized_name="$(plutil -extract "$name_key" raw -o - "$catalog")"
   privacy_message="$(plutil -extract "$privacy_key" raw -o - "$catalog")"
   about_message="$(plutil -extract '本机音频控制' raw -o - "$catalog")"
   info="$directory/InfoPlist.strings"

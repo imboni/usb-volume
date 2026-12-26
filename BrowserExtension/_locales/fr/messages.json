@@ -81,7 +81,7 @@
     "message": "Impossible d’appliquer la modification. Réessayez."
   },
   "extensionName": {
-    "message": "USB Volume · Volume des onglets"
+    "message": "Volo · Volume des onglets"
   },
   "extensionDescription": {
     "message": "Réglez le volume et le son de chaque onglet. Traitement local, sans enregistrement ni envoi de données audio."

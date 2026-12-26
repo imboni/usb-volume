@@ -14,6 +14,20 @@ output = Path(args.output); output.mkdir(parents=True, exist_ok=True)
 root = Path(__file__).resolve().parents[1]
 languages = sorted(path.stem for path in (root / 'docs/locales').glob('*.json'))
 version = plistlib.loads((root / 'Info.plist').read_bytes())['CFBundleShortVersionString']
+release = 'https://github.com/imboni/usb-volume/releases'
+assets = f'{release}/download/v{version}'
+
+def check_downloads(page):
+    for selector in ('.hero .primary', '.install-actions .button'):
+        expect(page.locator(selector)).to_have_attribute('href', f'{assets}/Volo-{version}-arm64.zip')
+    expect(page.locator('.release-link')).to_have_attribute('href', f'{release}/tag/v{version}')
+    expect(page.locator('.release-link')).to_contain_text(f'Volo v{version}')
+    expect(page.locator('.extension-note .button')).to_have_attribute('href', f'{assets}/Volo-BrowserExtension-{version}.zip')
+    expect(page.locator('.checksum')).to_have_attribute('href', f'{assets}/SHA256SUMS.txt')
+    expect(page.locator('.open-source a')).to_have_attribute('href', 'https://github.com/imboni/usb-volume')
+    expect(page.locator('#install-title')).to_contain_text('Volo')
+    expect(page.locator('.install-steps')).to_contain_text('Volo.app')
+    assert version in page.title()
 
 with sync_playwright() as p:
     browser = p.chromium.launch(channel='chrome', headless=True)
@@ -29,6 +43,9 @@ with sync_playwright() as p:
             expect(page.locator('html')).to_have_attribute('dir', 'rtl' if language == 'ar' else 'ltr')
             expect(page.locator('h1')).to_contain_text(messages['headline1'])
             expect(page).to_have_title(messages['title'])
+            expect(page.locator('.brand')).to_have_text('Volo')
+            check_downloads(page)
+            expect(page.locator('[data-i18n="inputBody"]')).to_be_visible()
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), f'Overflow: {language}/{width}'
             # Include the built-in English page and every accessibility attribute.
             assert page.evaluate('''(messages) => {
@@ -53,6 +70,12 @@ with sync_playwright() as p:
                 assert page.locator('details').first.get_attribute('open') is not None
                 expect(page.locator('details p').first).to_be_visible()
             if width == 320:
+                page.locator('[data-i18n="loginQuestion"]').press('Enter')
+                expect(page.locator('[data-i18n="loginAnswer"]')).to_be_visible()
+                assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), f'Login FAQ overflow: {language}'
+                page.locator('[data-i18n="feedbackQuestion"]').press('Enter')
+                expect(page.locator('[data-i18n="feedbackAnswer"]')).to_be_visible()
+                assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), f'Feedback FAQ overflow: {language}'
                 page.locator('[data-i18n="keysQuestion"]').press('Enter')
                 expect(page.locator('[data-i18n="keysAnswer"]')).to_be_visible()
                 page.locator('[data-i18n="keysQuestion"]').press('Space')
@@ -132,8 +155,9 @@ with sync_playwright() as p:
     no_js = browser.new_context(java_script_enabled=False)
     plain = no_js.new_page(); plain.goto(base)
     expect(plain.locator('h1')).to_contain_text('Every sound.')
+    expect(plain.locator('.brand')).to_have_text('Volo')
+    check_downloads(plain)
     expect(plain.locator('#language')).to_be_hidden()
-    expect(plain.locator('.download')).to_have_attribute('href', f'https://github.com/imboni/usb-volume/releases/download/v{version}/USBVolume-{version}-arm64.zip')
     no_js.close()
     assert not errors, errors
     context.close(); browser.close()

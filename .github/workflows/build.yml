@@ -21,4 +21,4 @@ jobs:
       - name: Check website JavaScript
         run: node --check docs/app.js
       - name: Check release, documentation and localized resources
-        run: python3 Tests/ReleaseResources.py --app 'build/USB 音量.app'
+        run: python3 Tests/ReleaseResources.py --app 'build/Volo.app'

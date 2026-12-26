@@ -1,11 +1,29 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 — 2026-12-27
 
-- The panel shows the connected speaker and an Enable button after a dismissed prompt. Pausing hides stale app rows. Device selection checks for disconnects and replacements before switching.
+USB Volume is now **Volo**. The [0.5.0 release](releases/v0.5.0.md) adds input selection and brings volume controls to built-in and external audio devices.
+
+### Menu bar and controls
+
+- Launch at login now distinguishes a failed change from a pending macOS approval. The upgrade guide covers stale login items.
+- Fixed the missing Settings title bar background and stale language selection when switching to or from System Default. The feedback switch is available for both system and software volume.
+- The mixer and pop-up lists use Liquid Glass on macOS 26 or later when built with the macOS 26 SDK or newer. Earlier systems use a frosted surface. The panel respects Reduce Transparency, Increase Contrast, and Reduce Motion.
+- A new app icon, menu bar symbol, and compact panel bring Output and Input together. Custom device and language pickers support the keyboard and right-to-left layouts. macOS Sound and Volo preferences are accessible from the panel.
+- Switch the default microphone and change hardware gain or mute when available. Volo reads input properties without opening a microphone stream. The new `--list-inputs` command lists input devices.
+- Moving from `USB 音量.app` to `Volo.app` preserves the bundle identifier and existing preference keys. Quit the old app before installing the new one.
+- Fixed a panel fade that could leave the mixer transparent when AppKit skipped a window animation.
+
+### Playback and reliability
+
+- System volume, mute and keyboard controls now follow compatible built-in speakers, wired headphones, Bluetooth devices, USB DACs, and display outputs. Native master controls do not require a playback tap.
+- Mono, surround, duplex, high-rate, and AirPlay devices with writable system controls retain master volume and mute. A headset returning to playback-only stereo can resume its per-app mix.
+- Compatible stereo USB speakers and HDMI or DisplayPort outputs with fixed volume can use software control. A dismissed USB prompt leaves an Enable button in the panel.
+- Device changes are checked against Core Audio identifiers before switching. Separate system alert routing is respected. Pausing hides stale app rows.
 - Keyboard settings confirm an actual volume key press. Retry switches between HID and session delivery without interrupting playback.
-- A broken muted or zero-volume app route keeps master output muted until the route is safe and the user explicitly unmutes. Moving a slider cannot clear this protection.
-- App sliders now update volume and mute together. Faster refreshes avoid repeated work on unrelated audio routes, and a quick mute cancels pending feedback tones.
+- If a muted or zero-volume app loses its independent route, Volo attempts to mute the master. Restoring the route still requires an explicit unmute.
+- Volo can play a short tone after a master or app volume adjustment. A muted or zero-level output or app suppresses the corresponding tone. The switch in Settings affects Volo’s own feedback. macOS still handles volume keys for native outputs.
+- App sliders update volume and mute together. Faster refreshes avoid repeated work on unrelated audio routes, and a quick mute cancels pending feedback tones.
 - The browser extension combines pending slider updates, releases idle capture pages and keeps page titles and addresses out of session storage.
 - Improved localized keyboard help, website language fallback, right-to-left display, and validation of packaged translations and extension files.
 
