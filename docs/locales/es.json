@@ -66,5 +66,5 @@
   "loginQuestion": "¿Cómo abro Volo al iniciar sesión?",
   "loginAnswer": "Abre Volo desde Aplicaciones y activa «Abrir al iniciar sesión» en sus ajustes. Si macOS pide permiso, autoriza Volo en Ajustes del Sistema → General → Ítems de inicio. Si tras actualizar queda un ítem de inicio anterior, elimínalo primero en Ajustes del Sistema y añade Volo desde Aplicaciones.",
   "feedbackQuestion": "¿Por qué suena un tono al ajustar el volumen?",
-  "feedbackAnswer": "Volo reproduce un tono breve para que escuches el nuevo nivel de volumen general. Si el sonido está silenciado o el volumen está a cero, no se oye el tono. Puedes desactivarlo en Ajustes. macOS sigue gestionando las teclas de volumen del sistema."
+  "feedbackAnswer": "Volo emite un tono breve al ajustar el volumen general o el de una app. No suena si la salida o esa app están silenciadas o a volumen cero. Puedes desactivarlo en Ajustes. En dispositivos con control de volumen nativo, macOS gestiona las teclas de volumen."
 }

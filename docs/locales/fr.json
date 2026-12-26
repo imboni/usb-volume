@@ -66,5 +66,5 @@
   "loginQuestion": "Comment lancer Volo à l’ouverture de session ?",
   "loginAnswer": "Ouvrez Volo depuis Applications et activez le lancement à l’ouverture de session dans ses réglages. Si macOS le demande, autorisez Volo sous Réglages Système → Général → Ouverture. Si un ancien élément d’ouverture subsiste après la mise à jour, supprimez-le dans Réglages Système, puis ajoutez Volo depuis Applications.",
   "feedbackQuestion": "Pourquoi un son est-il émis après le réglage du volume ?",
-  "feedbackAnswer": "Volo émet un bref signal sonore pour vous faire entendre le nouveau volume général. Il reste silencieux si le son est coupé ou le volume à zéro. Vous pouvez le désactiver dans les réglages. macOS continue de gérer les touches de volume du système."
+  "feedbackAnswer": "Volo émet un bref signal après le réglage du volume général ou de celui d’une app. Si le son de la sortie ou de cette app est coupé ou réglé à zéro, le signal reste muet. Vous pouvez le désactiver dans les réglages. Sur les appareils avec réglage natif du volume, macOS gère les touches de volume."
 }

@@ -623,6 +623,9 @@ static BOOL UVShouldAnimateInterface(NSEventType type, BOOL reduceMotion) {
     }
     if (!self.audio.running && !self.performingStart && !self.smokeTest && !self.quitting &&
         !self.controlPaused && ![self trackingAnySlider]) {
+        // A health check may already have stopped the old route. Following
+        // another device reuses this controller, but never its queued preview.
+        [self cancelPendingFeedback];
         if (local && [self.audio followSystemDevice:local]) {
             self.selectedUID = local[@"uid"];
             self.applicationActionError = nil;

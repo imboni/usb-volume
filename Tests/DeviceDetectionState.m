@@ -535,9 +535,15 @@ static void TestBluetoothHandoff(void) {
     UVDetectionTestDelegate *app = App(@[BuiltIn(YES)]);
     [app refreshDevices];
     assert([app.selectedUID isEqual:@"internal"]);
+    [app scheduleFeedbackForApplication:@"music"];
+    [app refreshDevices];
+    assert(app.feedbackTimer.valid); // polling a healthy device keeps its preview
+    NSTimer *preview = app.feedbackTimer;
+    [Audio(app) stop]; // the health timer noticed the change before the delegate
     Audio(app).snapshot = @[BuiltIn(NO), Bluetooth(51, YES, NO)];
     [app refreshDevices];
     assert(Audio(app).usesSystemVolume && [app.selectedUID isEqual:@"airpods"]);
+    assert(!preview.valid && !app.feedbackTimer);
     assert(!app.promptCount && !Keys(app).startCount && !app.preferenceSaves);
     // A reconnect can change the HAL object even if its UID is unchanged.
     Audio(app).snapshot = @[BuiltIn(NO), Bluetooth(52, YES, NO)];

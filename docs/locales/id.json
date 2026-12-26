@@ -66,5 +66,5 @@
   "loginQuestion": "Bagaimana cara membuka Volo saat masuk?",
   "loginAnswer": "Buka Volo dari Applications dan aktifkan Jalankan saat masuk di pengaturan Volo. Jika macOS meminta persetujuan, izinkan Volo di Pengaturan Sistem → Umum → Item Masuk. Jika item masuk versi lama masih ada setelah pembaruan, hapus dulu item itu di Pengaturan Sistem lalu tambahkan Volo dari folder Applications.",
   "feedbackQuestion": "Mengapa terdengar nada setelah volume diubah?",
-  "feedbackAnswer": "Volo memutar nada singkat agar Anda dapat mendengar tingkat volume utama yang baru. Nada tidak berbunyi saat audio dibisukan atau volume diatur ke nol. Anda dapat menonaktifkannya di pengaturan. Tombol volume sistem tetap dikelola oleh macOS."
+  "feedbackAnswer": "Volo memutar nada singkat setelah Anda mengatur volume utama atau volume aplikasi. Nada tidak berbunyi jika output atau aplikasi tersebut dibisukan atau volumenya nol. Anda dapat menonaktifkan nada ini di Pengaturan. Pada perangkat yang mendukung kontrol volume bawaan sistem, macOS menangani tombol volume."
 }

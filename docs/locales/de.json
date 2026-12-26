@@ -66,5 +66,5 @@
   "loginQuestion": "Wie starte ich Volo bei der Anmeldung?",
   "loginAnswer": "Öffne Volo aus „Programme“ und aktiviere „Bei Anmeldung starten“ in den Einstellungen. Falls macOS eine Bestätigung verlangt, erlaube Volo unter Systemeinstellungen → Allgemein → Anmeldeobjekte. Wenn nach einem Upgrade noch ein altes Anmeldeobjekt vorhanden ist, entferne es zuerst in den Systemeinstellungen und füge dann Volo aus „Programme“ hinzu.",
   "feedbackQuestion": "Warum höre ich nach einer Lautstärkeänderung einen Ton?",
-  "feedbackAnswer": "Volo spielt nach dem Ändern der Gesamtlautstärke einen kurzen Ton zur Kontrolle ab. Bei Stummschaltung oder Lautstärke null bleibt er aus. Du kannst den Ton in den Einstellungen deaktivieren. Die Systemlautstärketasten steuert weiterhin macOS."
+  "feedbackAnswer": "Volo spielt nach dem Anpassen der Gesamtlautstärke oder der Lautstärke einer App einen kurzen Ton ab. Ist die Ausgabe oder die App stummgeschaltet oder auf null gestellt, bleibt der Ton aus. Du kannst ihn in den Einstellungen deaktivieren. Bei Geräten mit nativer Lautstärkeregelung steuert macOS die Lautstärketasten."
 }

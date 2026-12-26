@@ -66,5 +66,5 @@
   "loginQuestion": "How do I launch Volo at login?",
   "loginAnswer": "Open Volo from Applications and turn on Launch at login in Volo settings. If macOS asks for approval, allow Volo in System Settings → General → Login Items. If an earlier login item remains after upgrading, remove it in System Settings first, then add Volo from Applications.",
   "feedbackQuestion": "Why do I hear a sound after adjusting the volume?",
-  "feedbackAnswer": "Volo plays a brief tone after you adjust the master volume so you can hear the new level. It stays silent when muted or set to zero. You can turn feedback off in Settings. macOS still handles the system volume keys."
+  "feedbackAnswer": "Volo plays a short tone after you adjust the master volume or an app’s volume. It stays silent if the output or that app is muted or set to zero. You can turn the tone off in Settings. On devices with native volume control, macOS handles the volume keys."
 }

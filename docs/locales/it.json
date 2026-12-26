@@ -66,5 +66,5 @@
   "loginQuestion": "Come avvio Volo al login?",
   "loginAnswer": "Apri Volo da Applicazioni e attiva “Avvia al login” nelle impostazioni di Volo. Se macOS richiede l’autorizzazione, consenti Volo in Impostazioni di Sistema → Generali → Elementi login. Se dopo un aggiornamento rimane una voce di login precedente, rimuovila in Impostazioni di Sistema e aggiungi Volo dalla cartella Applicazioni.",
   "feedbackQuestion": "Perché sento un suono dopo aver regolato il volume?",
-  "feedbackAnswer": "Volo emette un breve suono per farti sentire il nuovo livello del volume generale. Se il suono è disattivato o il volume è a zero, il tono non viene riprodotto. Puoi disabilitarlo nelle impostazioni. macOS continua a gestire i tasti del volume di sistema."
+  "feedbackAnswer": "Volo emette un breve suono quando regoli il volume generale o quello di un’app. Se l’uscita o l’app è silenziata o ha il volume a zero, il suono non viene riprodotto. Puoi disattivarlo nelle impostazioni. Sui dispositivi con controllo del volume nativo, macOS gestisce i tasti del volume."
 }

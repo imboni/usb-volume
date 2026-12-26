@@ -66,5 +66,5 @@
   "loginQuestion": "Como abro o Volo ao iniciar a sessão?",
   "loginAnswer": "Abra o Volo em Aplicativos e ative o início automático nos ajustes do Volo. Se o macOS solicitar aprovação, permita o Volo em Ajustes do Sistema → Geral → Itens de Início. Se um item de início antigo permanecer após a atualização, remova-o em Ajustes do Sistema e adicione o Volo da pasta Aplicativos.",
   "feedbackQuestion": "Por que ouço um som depois de ajustar o volume?",
-  "feedbackAnswer": "O Volo emite um som breve para você ouvir o novo nível do volume geral. Com o som no mudo ou o volume em zero, o aviso não toca. Você pode desativá-lo nos ajustes. O macOS continua gerenciando as teclas de volume do sistema."
+  "feedbackAnswer": "O Volo emite um som breve após o ajuste do volume geral ou de um app. Se a saída ou o app estiver no mudo ou com o volume em zero, o aviso não toca. Você pode desativá-lo nos ajustes. Em dispositivos com controle de volume nativo, o macOS gerencia as teclas de volume."
 }
